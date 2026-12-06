@@ -161,8 +161,11 @@ for _g in DNS_GROUPS:
             "company": _g["company"],
             "country": _g.get("country", ""),
             "note": _g.get("note", ""),
+            "kind": _s.get("kind", ""),
             "ip": _s["ip"],
             "doh": _s.get("doh"),
+            "dot": _s.get("dot"),
+            "company_note": _g.get("note", ""),
         })
 
 
@@ -373,6 +376,9 @@ def measure_server(server, timeout=1.5, rounds=DEFAULT_ROUNDS, check_doh=True):
         "company": server.get("company", ""),
         "country": server.get("country", ""),
         "short": server.get("short", ""),
+        "kind": server.get("kind", ""),
+        "dot": server.get("dot"),
+        "doh_url": server.get("doh"),
         "ip": server["ip"],
         "ms": udp_ms,
         "err": err,
@@ -409,7 +415,8 @@ def benchmark_all(servers=None, timeout=1.5, workers=12,
             out[i] = {
                 "name": srv.get("name", ""), "company": srv.get("company", ""),
                 "country": srv.get("country", ""), "short": srv.get("short", ""),
-                "ip": srv["ip"], "ms": None, "err": str(e)[:40], "samples": [],
+                "kind": srv.get("kind", ""), "dot": srv.get("dot"),
+                "doh_url": srv.get("doh"), "ip": srv["ip"], "ms": None, "err": str(e)[:40], "samples": [],
                 "tcp_ms": None, "tcp_err": None, "doh_ms": None, "doh_err": None,
                 "best": None,
             }

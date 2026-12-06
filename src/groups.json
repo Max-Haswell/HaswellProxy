@@ -3,57 +3,147 @@
     {
       "company": "Cloudflare",
       "country": "США",
-      "note": "быстрый, приватный, поддерживает DoH/DoT",
+      "note": "самый быстрый публичный DNS, DoH/DoT, есть фильтры",
       "servers": [
-        {"name": "Основной", "ip": "1.1.1.1", "doh": "https://cloudflare-dns.com/dns-query?ct=application/dns-json&name=example.com&type=A"},
-        {"name": "Альтернативный", "ip": "1.0.0.1", "doh": "https://cloudflare-dns.com/dns-query?ct=application/dns-json&name=example.com&type=A"},
-        {"name": "IPv6 (не проверяется)", "ip": "2606:4700:4700::1111", "doh": null, "skip": true}
+        {"name": "Основной", "ip": "1.1.1.1", "kind": "без фильтрации",
+         "doh": "https://cloudflare-dns.com/dns-query", "dot": "cloudflare-dns.com"},
+        {"name": "Альтернативный", "ip": "1.0.0.1", "kind": "без фильтрации",
+         "doh": "https://cloudflare-dns.com/dns-query", "dot": "cloudflare-dns.com"},
+        {"name": "Блокировка вредоносного", "ip": "1.1.1.2", "kind": "защита",
+         "doh": "https://security.cloudflare-dns.com/dns-query", "dot": "security.cloudflare-dns.com"},
+        {"name": "Семейный (без взрослого)", "ip": "1.1.1.3", "kind": "семейный",
+         "doh": "https://family.cloudflare-dns.com/dns-query", "dot": "family.cloudflare-dns.com"}
       ]
     },
     {
       "company": "Google",
       "country": "США",
-      "note": "стабильный, известный, DoH на dns.google",
+      "note": "стабильный, DoH на dns.google",
       "servers": [
-        {"name": "Основной", "ip": "8.8.8.8", "doh": "https://dns.google/resolve?name=example.com&type=A"},
-        {"name": "Альтернативный", "ip": "8.8.4.4", "doh": "https://dns.google/resolve?name=example.com&type=A"}
+        {"name": "Основной", "ip": "8.8.8.8", "kind": "без фильтрации",
+         "doh": "https://dns.google/dns-query", "dot": "dns.google"},
+        {"name": "Альтернативный", "ip": "8.8.4.4", "kind": "без фильтрации",
+         "doh": "https://dns.google/dns-query", "dot": "dns.google"}
       ]
     },
     {
       "company": "Quad9",
       "country": "Швейцария",
-      "note": "блокирует известные угрозы, без логов",
+      "note": "блокирует вредоносные домены, без логов",
       "servers": [
-        {"name": "Основной", "ip": "9.9.9.9", "doh": "https://dns.quad9.net/dns-query"},
-        {"name": "Альтернативный", "ip": "149.112.112.112", "doh": "https://dns.quad9.net/dns-query"}
-      ]
-    },
-    {
-      "company": "Cisco OpenDNS",
-      "country": "США",
-      "note": "фильтрация фишинга, есть семейные фильтры",
-      "servers": [
-        {"name": "Primary", "ip": "208.67.222.222", "doh": null},
-        {"name": "Secondary", "ip": "208.67.220.220", "doh": null}
+        {"name": "Защита", "ip": "9.9.9.9", "kind": "защита",
+         "doh": "https://dns.quad9.net/dns-query", "dot": "dns.quad9.net"},
+        {"name": "Защита (второй)", "ip": "149.112.112.112", "kind": "защита",
+         "doh": "https://dns.quad9.net/dns-query", "dot": "dns.quad9.net"},
+        {"name": "Без фильтрации", "ip": "9.9.9.10", "kind": "без фильтрации",
+         "doh": "https://dns10.quad9.net/dns-query", "dot": "dns10.quad9.net"},
+        {"name": "Без фильтрации (второй)", "ip": "149.112.112.10", "kind": "без фильтрации",
+         "doh": "https://dns10.quad9.net/dns-query", "dot": "dns10.quad9.net"}
       ]
     },
     {
       "company": "AdGuard DNS",
       "country": "Кипр",
-      "note": "блокирует рекламу и трекеры",
+      "note": "блокирует рекламу и трекеры, DoH/DoT",
       "servers": [
-        {"name": "Default 1", "ip": "94.140.14.14", "doh": "https://dns.adguard-dns.com/resolve?name=example.com&type=A"},
-        {"name": "Default 2", "ip": "94.140.15.15", "doh": "https://dns.adguard-dns.com/resolve?name=example.com&type=A"}
+        {"name": "С блокировкой рекламы", "ip": "94.140.14.14", "kind": "реклама",
+         "doh": "https://dns.adguard-dns.com/dns-query", "dot": "dns.adguard-dns.com"},
+        {"name": "С блокировкой (второй)", "ip": "94.140.15.15", "kind": "реклама",
+         "doh": "https://dns.adguard-dns.com/dns-query", "dot": "dns.adguard-dns.com"},
+        {"name": "Семейный", "ip": "94.140.14.15", "kind": "семейный",
+         "doh": "https://family.adguard-dns.com/dns-query", "dot": "family.adguard-dns.com"},
+        {"name": "Семейный (второй)", "ip": "94.140.15.16", "kind": "семейный",
+         "doh": "https://family.adguard-dns.com/dns-query", "dot": "family.adguard-dns.com"},
+        {"name": "Без фильтрации", "ip": "94.140.14.140", "kind": "без фильтрации",
+         "doh": "https://dns-unfiltered.adguard-dns.com/dns-query", "dot": "dns-unfiltered.adguard-dns.com"}
       ]
     },
     {
-      "company": "Яндекс",
+      "company": "Яндекс.DNS",
       "country": "Россия",
-      "note": "быстрый внутри РФ, хорошая маршрутизация русских сайтов",
+      "note": "быстрый в РФ, три режима: базовый, безопасный, семейный",
       "servers": [
-        {"name": "Основной", "ip": "77.88.8.8", "doh": null},
-        {"name": "Безопасный (фильтр)", "ip": "77.88.8.1", "doh": null},
-        {"name": "Семейный (фильтр)", "ip": "77.88.8.7", "doh": null}
+        {"name": "Базовый", "ip": "77.88.8.8", "kind": "без фильтрации",
+         "dot": "common.dot.dns.yandex.net"},
+        {"name": "Безопасный", "ip": "77.88.8.1", "kind": "защита",
+         "dot": "safe.dot.dns.yandex.net"},
+        {"name": "Семейный", "ip": "77.88.8.7", "kind": "семейный",
+         "dot": "family.dot.dns.yandex.net"}
+      ]
+    },
+    {
+      "company": "Comss.one DNS",
+      "country": "Россия",
+      "note": "защита от рекламы и фишинга, DoH/DoT/DoQ",
+      "servers": [
+        {"name": "Основной", "ip": "83.220.169.155", "kind": "реклама",
+         "doh": "https://dns.comss.one/dns-query", "dot": "dns.comss.one"}
+      ]
+    },
+    {
+      "company": "Cisco OpenDNS",
+      "country": "США",
+      "note": "фильтрация фишинга, есть семейный режим",
+      "servers": [
+        {"name": "Основной", "ip": "208.67.222.222", "kind": "защита",
+         "doh": "https://doh.opendns.com/dns-query"},
+        {"name": "Альтернативный", "ip": "208.67.220.220", "kind": "защита",
+         "doh": "https://doh.opendns.com/dns-query"},
+        {"name": "Семейный (FamilyShield)", "ip": "208.67.222.123", "kind": "семейный",
+         "doh": "https://doh.familyshield.opendns.com/dns-query"},
+        {"name": "Семейный (второй)", "ip": "208.67.220.123", "kind": "семейный",
+         "doh": "https://doh.familyshield.opendns.com/dns-query"}
+      ]
+    },
+    {
+      "company": "Control D",
+      "country": "Канада",
+      "note": "бесплатные фильтры + DoH/DoT, гибкие правила",
+      "servers": [
+        {"name": "Без фильтрации", "ip": "76.76.2.0", "kind": "без фильтрации",
+         "doh": "https://freedns.controld.com/p0", "dot": "p0.freedns.controld.com"},
+        {"name": "Без фильтрации (второй)", "ip": "76.76.10.0", "kind": "без фильтрации",
+         "doh": "https://freedns.controld.com/p0", "dot": "p0.freedns.controld.com"},
+        {"name": "Блокировка рекламы", "ip": "76.76.2.2", "kind": "реклама",
+         "doh": "https://freedns.controld.com/p2", "dot": "p2.freedns.controld.com"}
+      ]
+    },
+    {
+      "company": "CleanBrowsing",
+      "country": "США",
+      "note": "три профиля: безопасный, семейный, без взрослого",
+      "servers": [
+        {"name": "Безопасный", "ip": "185.228.168.9", "kind": "защита",
+         "doh": "https://doh.cleanbrowsing.org/doh/security-filter/",
+         "dot": "security-filter-dns.cleanbrowsing.org"},
+        {"name": "Семейный", "ip": "185.228.168.168", "kind": "семейный",
+         "doh": "https://doh.cleanbrowsing.org/doh/family-filter/",
+         "dot": "family-filter-dns.cleanbrowsing.org"},
+        {"name": "Без взрослого", "ip": "185.228.168.10", "kind": "семейный",
+         "doh": "https://doh.cleanbrowsing.org/doh/adult-filter/",
+         "dot": "adult-filter-dns.cleanbrowsing.org"}
+      ]
+    },
+    {
+      "company": "DNS.SB",
+      "country": "Нидерланды",
+      "note": "без логов, DoH/DoT",
+      "servers": [
+        {"name": "Основной", "ip": "185.222.222.222", "kind": "без фильтрации",
+         "doh": "https://doh.sb/dns-query", "dot": "dot.sb"},
+        {"name": "Альтернативный", "ip": "45.11.45.11", "kind": "без фильтрации",
+         "doh": "https://doh.sb/dns-query", "dot": "dot.sb"}
+      ]
+    },
+    {
+      "company": "Mullvad",
+      "country": "Швеция",
+      "note": "приватный, без логов, DoH/DoT",
+      "servers": [
+        {"name": "Все фильтры", "ip": "194.242.2.2", "kind": "реклама",
+         "doh": "https://dns.mullvad.net/dns-query", "dot": "dns.mullvad.net"},
+        {"name": "Без фильтрации", "ip": "194.242.2.3", "kind": "без фильтрации",
+         "doh": "https://dns.mullvad.net/dns-query", "dot": "dns.mullvad.net"}
       ]
     },
     {
@@ -61,63 +151,52 @@
       "country": "Россия",
       "note": "российский, с фильтрацией",
       "servers": [
-        {"name": "Основной", "ip": "193.58.251.251", "doh": null}
-      ]
-    },
-    {
-      "company": "Comss.one",
-      "country": "Россия",
-      "note": "недавно вырос в популярности, помогает с заблокированными доменами",
-      "servers": [
-        {"name": "Основной", "ip": "83.220.169.155", "doh": "https://dns.comss.one/dns-query?name=example.com&type=A"}
+        {"name": "Основной", "ip": "193.58.251.251", "kind": "защита"}
       ]
     },
     {
       "company": "SafeDNS",
       "country": "Россия",
-      "note": "контент-фильтрация для дома и организаций",
+      "note": "контент-фильтрация",
       "servers": [
-        {"name": "Основной", "ip": "195.46.39.39", "doh": null}
+        {"name": "Основной", "ip": "195.46.39.39", "kind": "защита"},
+        {"name": "Альтернативный", "ip": "195.46.39.40", "kind": "защита"}
       ]
     },
     {
       "company": "Verisign",
       "country": "США",
-      "note": "очень быстрый DNS Роот-оператора .com/.net",
+      "note": "оператор зон .com/.net, без фильтрации",
       "servers": [
-        {"name": "Основной", "ip": "64.6.64.6", "doh": null}
+        {"name": "Основной", "ip": "64.6.64.6", "kind": "без фильтрации"},
+        {"name": "Альтернативный", "ip": "64.6.65.6", "kind": "без фильтрации"}
       ]
     },
     {
-      "company": "DNS.SB",
-      "country": "Нидерланды",
-      "note": "нет логов, DoH/DoT",
+      "company": "DNS.WATCH",
+      "country": "Германия",
+      "note": "без логов, без фильтрации (Германия)",
       "servers": [
-        {"name": "Основной", "ip": "185.222.222.222", "doh": "https://doh.sb/dns-query?name=example.com&type=A"}
+        {"name": "Основной", "ip": "84.200.69.80", "kind": "без фильтрации"},
+        {"name": "Альтернативный", "ip": "84.200.70.40", "kind": "без фильтрации"}
       ]
     },
     {
-      "company": "CleanBrowsing",
+      "company": "Comodo Secure DNS",
       "country": "США",
-      "note": "семейный и защитный фильтры",
+      "note": "фильтрация фишинга и вредоносного",
       "servers": [
-        {"name": "Основной", "ip": "185.228.168.9", "doh": null}
+        {"name": "Основной", "ip": "8.26.56.26", "kind": "защита"},
+        {"name": "Альтернативный", "ip": "8.20.247.20", "kind": "защита"}
       ]
     },
     {
       "company": "Level3 / Lumen",
       "country": "США",
-      "note": "классический публичный DNS от магистрального провайдера",
+      "note": "классический публичный DNS магистрального провайдера",
       "servers": [
-        {"name": "Основной", "ip": "4.2.2.1", "doh": null}
-      ]
-    },
-    {
-      "company": "Mullvad",
-      "country": "Швеция",
-      "note": "приватный, без логов",
-      "servers": [
-        {"name": "Основной", "ip": "194.242.2.2", "doh": null}
+        {"name": "Основной", "ip": "4.2.2.1", "kind": "без фильтрации"},
+        {"name": "Альтернативный", "ip": "4.2.2.2", "kind": "без фильтрации"}
       ]
     }
   ]

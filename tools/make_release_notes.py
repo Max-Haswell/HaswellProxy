@@ -16,6 +16,7 @@ make_release_notes.py — готовит описание релиза HaswellPr
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 
@@ -71,6 +72,45 @@ def previous_tag(current_tag):
         ).returncode == 0:
             return tag
     return ""
+
+
+def _nums(value):
+    return [int(x) for x in re.findall(r"\d+", value or "")]
+
+
+def last_release_tag():
+    """Самый свежий релизный тег (v4.2.4, v4.2.3 …)."""
+    tags = [t for t in git("tag", "--list", "v[0-9]*", "--sort=-v:refname").splitlines() if t]
+    return tags[0] if tags else ""
+
+
+def next_version(base, last_tag):
+    """
+    Версия следующего релиза.
+
+    Правило простое: каждый релиз увеличивает последнее число на единицу
+    (4.2.3 → 4.2.4 → 4.2.5 …). Если в VERSION записана версия выше последнего
+    тега (например 4.3.0 против 4.2.7) — берётся она: это ручное повышение.
+    """
+    base = (base or "").strip().lstrip("v")
+    last = (last_tag or "").strip().lstrip("v")
+
+    if not last:
+        return base or "1.0.0"
+
+    lp = _nums(last)
+    bp = _nums(base)
+    if not lp:
+        return base or "1.0.0"
+
+    def norm(p):
+        return (p + [0, 0, 0])[:3]
+
+    last3 = norm(lp)
+    base3 = norm(bp) if bp else [0, 0, 0]
+    if tuple(base3) > tuple(last3):
+        return base
+    return "%d.%d.%d" % (last3[0], last3[1], last3[2] + 1)
 
 
 def collect_commits(prev, limit_if_no_prev=40):
@@ -135,7 +175,7 @@ def commit_url(repo, sha):
 
 
 def build_notes(version, prev, commits, repo, branch, sha):
-    lines = ["## HaswellProxy %s" % version, ""]
+    lines = []
     if commits:
         if prev:
             lines.append("Изменений с прошлого релиза (`%s`): **%d**." % (prev, len(commits)))
@@ -192,6 +232,8 @@ def main():
     parser.add_argument("--out", default="release_notes.md")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--branch", default=os.environ.get("GITHUB_REF_NAME", ""))
+    parser.add_argument("--write-version", action="store_true",
+                        help="записать вычисленную версию в VERSION (её покажет программа)")
     parser.add_argument("--github-output", action="store_true",
                         help="записать tag/version/title в $GITHUB_OUTPUT")
     args = parser.parse_args()
@@ -199,16 +241,23 @@ def main():
     if not args.repo:
         parser.error("нужен --repo или переменная GITHUB_REPOSITORY")
 
+    last_tag = last_release_tag()
     if args.version:
         version = args.version.strip().lstrip("v")
     else:
-        base = read_version()
-        version = "%s.%s" % (base, args.build_number) if args.build_number else base
+        version = next_version(read_version(), last_tag)
 
     tag = "v%s" % version
     prev = previous_tag(tag)
     commits = collect_commits(prev)
     sha = git("rev-parse", "--short=7", "HEAD") or ""
+
+    if getattr(args, "write_version", False):
+        try:
+            with open("VERSION", "w", encoding="utf-8") as f:
+                f.write(version + "\n")
+        except OSError:
+            pass
 
     notes = build_notes(version, prev, commits, args.repo, args.branch, sha)
     with open(args.out, "w", encoding="utf-8") as f:
@@ -217,6 +266,7 @@ def main():
     print("версия: %s" % version)
     print("тег:    %s" % tag)
     print("было:   %s" % (prev or "—"))
+    print("до нас: %s" % (last_tag or "—"))
     print("коммитов в описании: %d" % len(commits))
 
     if args.github_output:

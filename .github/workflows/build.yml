@@ -37,7 +37,7 @@ jobs:
       - name: Prepare release notes
         id: notes
         shell: cmd
-        run: python tools\make_release_notes.py --build-number ${{ github.run_number }} --out release_notes.md --github-output
+        run: python tools\make_release_notes.py --build-number ${{ github.run_number }} --out release_notes.md --github-output --write-version
 
       - name: Build HaswellProxy.exe
         shell: cmd

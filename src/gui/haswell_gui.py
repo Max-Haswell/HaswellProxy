@@ -1135,25 +1135,17 @@ class App(tk.Tk):
     # ---------------- вкладка «DNS» ----------------
     def _build_dns(self):
         top = Card(self.tab_dns, "DNS-серверы по компаниям",
-                   "замер настоящими DNS-запросами (UDP:53): 3 запроса подряд, в зачёт идёт "
-                   "лучший — без «холодной» рекурсии. «Пинг, мс» — TCP:53, та же задержка сети, "
-                   "что показывает ping в консоли. DoH — когда UDP режут. "
-                   "Проверка запускается сама при открытии вкладки.")
+                   "проверяются ВСЕ серверы и все их режимы (обычный, семейный, с блокировкой "
+                   "рекламы). «DNS, мс» — минимум из 3 настоящих запросов, «Пинг, мс» — TCP:53, "
+                   "как ping в консоли, DoH — когда UDP режут. Проверка стартует сама.")
         top.pack(fill="x", padx=12, pady=(12, 8))
 
         bar = tk.Frame(top.body, bg=C.bg2)
         bar.pack(fill="x")
         ttk.Button(bar, text="Проверить ещё раз", style="Accent.TButton",
                    command=lambda: self._dns_start_benchmark()).pack(side="left")
-
-        # переключатель режима отображения
-        self.dns_mode = tk.StringVar(value="groups")
-        ttk.Radiobutton(bar, text="По компаниям", value="groups",
-                        variable=self.dns_mode, command=self._dns_redraw).pack(side="left", padx=(14, 4))
-        ttk.Radiobutton(bar, text="Все серверы", value="all",
-                        variable=self.dns_mode, command=self._dns_redraw).pack(side="left", padx=4)
         ttk.Button(bar, text="Скопировать лучший как DNS",
-                   command=self._dns_copy_best).pack(side="left", padx=14)
+                   command=self._dns_copy_best).pack(side="left", padx=8)
 
         self.dns_progress = ttk.Progressbar(bar, mode="indeterminate", length=120)
         self._dns_progress_packed = False
@@ -1163,85 +1155,183 @@ class App(tk.Tk):
         self.dns_status.pack(anchor="w", pady=(10, 0))
 
         tbl = Card(self.tab_dns, "Результаты",
-                   "в режиме «По компаниям» каждая строка — компания и её лучший сервер. "
-                   "Двойной клик раскрывает все серверы компании.")
+                   "клик по компании — свернуть или развернуть её серверы. "
+                   "Выберите сервер — ниже появится, как его подключить.")
         tbl.pack(fill="both", expand=True, padx=12, pady=(0, 8))
 
-        self.tree_dns = self._make_tree(tbl.body, ("company", "country", "ip", "udp", "tcp",
-                                                   "doh", "state"),
-                                        {"company": ("Компания / сервер", 250, "w"),
-                                         "country": ("Страна", 95, "w"),
-                                         "ip": ("IP", 145, "w"),
-                                         "udp": ("DNS, мс", 80, "e"),
-                                         "tcp": ("Пинг, мс", 80, "e"),
-                                         "doh": ("DoH, мс", 80, "e"),
-                                         "state": ("Состояние", 210, "w")}, height=12)
+        self.tree_dns = self._make_tree(
+            tbl.body, ("company", "country", "ip", "udp", "tcp", "doh", "state"),
+            {"company": ("Компания / сервер", 300, "w"),
+             "country": ("Страна", 95, "w"),
+             "ip": ("IP", 140, "w"),
+             "udp": ("DNS, мс", 75, "e"),
+             "tcp": ("Пинг, мс", 75, "e"),
+             "doh": ("DoH, мс", 75, "e"),
+             "state": ("Состояние", 200, "w")}, height=11)
         self.tree_dns.master.pack(fill="both", expand=True)
-        self.tree_dns.bind("<Double-1>", self._dns_toggle_group)
+        self.tree_dns.bind("<Button-1>", self._dns_on_click)
+        self.tree_dns.bind("<<TreeviewSelect>>", self._dns_show_details)
 
-        self._dns_open_groups = set()
+        self._dns_rows = {}
         self._dns_results = []
+        self._dns_selected = None
+        self._dns_open_groups = set(g.get("company", "") for g in DNSMOD.DNS_GROUPS)
 
-        note = tk.Label(tbl.body, justify="left", wraplength=860, bg=C.bg2, fg=C.tx2,
-                        font=("Segoe UI", 9), text=(
-            "Применение (Windows): Параметры → Сеть и Интернет → Свойства адаптера → DNS → «Вручную». "
-            "Для шифрованного DNS (Windows 11) включите «DNS через HTTPS». На роутере адрес "
-            "прописывается в DHCP — тогда он применится ко всем устройствам в доме."))
-        note.pack(anchor="w", pady=(10, 0))
+        det = Card(self.tab_dns, "Как подключить",
+                   "выберите сервер в таблице — здесь появятся адреса и настройки "
+                   "для Windows, Android и роутера.")
+        det.pack(fill="both", expand=True, padx=12, pady=(0, 8))
 
-    def _dns_toggle_group(self, _evt=None):
-        sel = self.tree_dns.selection()
-        if not sel:
+        self.txt_dns_info = tk.Text(det.body, height=9, bg=C.bg0, fg=C.tx1, bd=0,
+                                    highlightthickness=1, highlightbackground=C.line,
+                                    font=("Consolas", 9), wrap="word", padx=12, pady=10)
+        self.txt_dns_info.pack(fill="both", expand=True)
+        self._dns_set_info("Выберите сервер в таблице выше.")
+
+        btns = tk.Frame(det.body, bg=C.bg2)
+        btns.pack(fill="x", pady=(8, 0))
+        ttk.Button(btns, text="Скопировать IP", style="Small.TButton",
+                   command=lambda: self._dns_copy_field("ip")).pack(side="left")
+        ttk.Button(btns, text="Скопировать DoH", style="Small.TButton",
+                   command=lambda: self._dns_copy_field("doh")).pack(side="left", padx=8)
+        ttk.Button(btns, text="Скопировать DoT", style="Small.TButton",
+                   command=lambda: self._dns_copy_field("dot")).pack(side="left")
+
+    def _dns_set_info(self, text):
+        widget = getattr(self, "txt_dns_info", None)
+        if widget is None:
             return
-        iid = sel[0]
-        vals = self.tree_dns.item(iid, "values")
-        company = vals[0]
-        if company not in self._dns_open_groups:
-            self._dns_open_groups.add(company)
-        else:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def _dns_on_click(self, event):
+        """Клик по строке компании — свернуть/развернуть её серверы."""
+        iid = self.tree_dns.identify_row(event.y)
+        info = getattr(self, "_dns_rows", {}).get(iid)
+        if not info or info[0] != "company":
+            return
+        company = info[1]
+        if company in self._dns_open_groups:
             self._dns_open_groups.discard(company)
+        else:
+            self._dns_open_groups.add(company)
         self._dns_redraw()
 
     def _dns_redraw(self):
-        """Перерисовывает таблицу по сохранённым результатам в нужном режиме."""
-        self.tree_dns.delete(*self.tree_dns.get_children())
+        """Строит таблицу: компания → все её серверы (все режимы)."""
+        tree = self.tree_dns
+        tree.delete(*tree.get_children())
+        self._dns_rows = {}
         results = getattr(self, "_dns_results", [])
         if not results:
             return
-        mode = self.dns_mode.get()
-        order = sorted(range(len(results)),
-                       key=lambda i: (results[i]["best"] is None, results[i]["best"] or 10 ** 9))
+
         best_i = DNSMOD.recommend(results)
 
-        if mode == "all":
-            for i in order:
+        order = []
+        by_company = {}
+        for i, r in enumerate(results):
+            company = r.get("company") or r["name"]
+            if company not in by_company:
+                by_company[company] = []
+                order.append(company)
+            by_company[company].append(i)
+
+        for company in order:
+            items = by_company[company]
+            bi = min(items, key=lambda i: (results[i]["best"] is None,
+                                           results[i]["best"] or 10 ** 9))
+            br = results[bi]
+            is_open = company in self._dns_open_groups
+            arrow = "▼" if is_open else "▶"
+            vals = (u"%s %s" % (arrow, company),
+                    br.get("country", ""), br["ip"],
+                    self._ms_cell(br.get("ms")), self._ms_cell(br.get("tcp_ms")),
+                    self._ms_cell(br.get("doh_ms")),
+                    self._dns_state_text(br, bi == best_i))
+            iid = tree.insert("", "end", values=vals,
+                              tags=(self._dns_tag(br, bi == best_i),))
+            self._dns_rows[iid] = ("company", company, bi)
+
+            if not is_open:
+                continue
+            for i in items:
                 r = results[i]
-                self.tree_dns.insert("", "end", values=self._dns_row_values(r, i == best_i),
-                                     tags=(self._dns_tag(r, i == best_i),))
+                label = "    " + (r.get("short") or r["name"])
+                kind = r.get("kind") or ""
+                if kind:
+                    label += "  · " + kind
+                cid = tree.insert("", "end", values=(
+                    label, "", r["ip"],
+                    self._ms_cell(r.get("ms")), self._ms_cell(r.get("tcp_ms")),
+                    self._ms_cell(r.get("doh_ms")),
+                    self._dns_state_text(r, i == best_i)),
+                    tags=(self._dns_tag(r, i == best_i),))
+                self._dns_rows[cid] = ("server", company, i)
+
+    def _dns_show_details(self, _evt=None):
+        """Показывает, как подключить выбранный сервер на ПК, телефоне и роутере."""
+        sel = self.tree_dns.selection()
+        info = self._dns_rows.get(sel[0]) if sel else None
+        if not info:
+            return
+        _kind, company, idx = info
+        if idx >= len(self._dns_results):
+            return
+        r = self._dns_results[idx]
+        src = {"doh": r.get("doh_url"), "dot": r.get("dot"), "kind": r.get("kind")}
+        self._dns_selected = {"ip": r["ip"], "doh": src["doh"] or "",
+                              "dot": src["dot"] or ""}
+
+        name = r.get("short") or r["name"]
+        kind = src.get("kind") or ""
+        headline = "%s · %s" % (company, name)
+        if kind:
+            headline += "   (%s)" % kind
+
+        lines = [headline, ""]
+        lines.append("  IP-адрес         %s" % r["ip"])
+        speed = []
+        if r.get("ms") is not None:
+            speed.append("DNS %.0f мс" % r["ms"])
+        if r.get("tcp_ms") is not None:
+            speed.append("пинг %.0f мс" % r["tcp_ms"])
+        if r.get("doh_ms") is not None:
+            speed.append("DoH %.0f мс" % r["doh_ms"])
+        lines.append("  Скорость         %s" % (" · ".join(speed) or "нет ответа"))
+
+        if src.get("doh"):
+            lines.append("  DNS-over-HTTPS   %s" % src["doh"])
+        if src.get("dot"):
+            lines.append("  DNS-over-TLS     %s   (порт 853)" % src["dot"])
+        if not src.get("doh") and not src.get("dot"):
+            lines.append("  Шифрование       нет (только обычный DNS по UDP/TCP 53)")
+
+        lines += ["", "Windows 11:  Параметры → Сеть и Интернет → DNS → «Вручную», адрес %s"
+                  % r["ip"]]
+        if src.get("doh"):
+            lines.append("             «DNS через HTTPS» → вкл, шаблон выше")
+        lines.append("Windows 10:  Сетевые подключения → IPv4 → DNS: %s" % r["ip"])
+        if src.get("dot"):
+            lines.append("Android 9+:  Настройки → Сеть → Частный DNS → %s" % src["dot"])
         else:
-            grouped = {}
-            for i in order:
-                r = results[i]
-                grouped.setdefault(r.get("company") or r["name"], []).append((i, r))
-            for company, items in grouped.items():
-                bi, br = min(items, key=lambda x: (x[1]["best"] is None, x[1]["best"] or 10 ** 9))
-                is_best = (bi == best_i)
-                arrow = "▼" if company in self._dns_open_groups else "▶"
-                vals = (u"%s %s" % (arrow, company),
-                        br.get("country") or items[0][1].get("country", ""),
-                        br["ip"], self._ms_cell(br.get("ms")),
-                        self._ms_cell(br.get("tcp_ms")), self._ms_cell(br.get("doh_ms")),
-                        self._dns_state_text(br, is_best))
-                tag = self._dns_tag(br, is_best)
-                iid = self.tree_dns.insert("", "end", values=vals, tags=(tag,))
-                if company in self._dns_open_groups:
-                    for j, r in items:
-                        self.tree_dns.insert("", "end", values=(
-                            "    " + r.get("short", r["name"]), "",
-                            r["ip"], self._ms_cell(r.get("ms")),
-                            self._ms_cell(r.get("tcp_ms")), self._ms_cell(r.get("doh_ms")),
-                            self._dns_state_text(r, False)),
-                            tags=(self._dns_tag(r, False),))
+            lines.append("Android 9+:  в «Частном DNS» этот сервер не работает, "
+                         "только IP в настройках Wi-Fi")
+        lines.append("Роутер:      адрес %s в DHCP, применится ко всем устройствам" % r["ip"])
+
+        self._dns_set_info("\n".join(lines))
+
+    def _dns_copy_field(self, field):
+        sel = getattr(self, "_dns_selected", None) or {}
+        value = sel.get(field) or ""
+        if not value:
+            messagebox.showinfo("HaswellProxy", "У выбранного сервера этого поля нет.")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(value)
+        self.log("DNS %s скопирован: %s" % (field, value))
 
     @staticmethod
     def _dns_state_text(r, is_best):
@@ -1250,7 +1340,11 @@ class App(tk.Tk):
         if r["best"] is None:
             return r.get("err") or "нет ответа"
         ms = r["best"]
-        return "быстрый" if ms < 80 else ("норма" if ms < 300 else "медленный")
+        if ms < 80:
+            return "быстрый"
+        if ms < 300:
+            return "норма"
+        return "медленный"
 
     def _dns_tag(self, r, is_best):
         if is_best:
@@ -1263,32 +1357,28 @@ class App(tk.Tk):
     def _ms_cell(value):
         return ("%.0f" % value) if value is not None else "—"
 
-    def _dns_row_values(self, r, is_best):
-        return (r.get("company") or r["name"], r.get("country", ""), r["ip"],
-                self._ms_cell(r.get("ms")), self._ms_cell(r.get("tcp_ms")),
-                self._ms_cell(r.get("doh_ms")),
-                self._dns_state_text(r, is_best))
-
     def _dns_start_benchmark(self, first_run=False):
         if getattr(self, "_dns_busy", False):
             return
         self._dns_busy = True
         servers = DNSMOD.KNOWN_DNS
+        companies = len(set(s.get("company", "") for s in servers))
         self.dns_status.configure(
-            text="Проверяю %d DNS-серверов (%d компаний)…" % (len(servers), len(DNSMOD.DNS_GROUPS)))
+            text="Проверяю %d серверов (%d компаний) — все режимы каждого…"
+                 % (len(servers), companies))
         if not self._dns_progress_packed:
             self.dns_progress.pack(side="right", padx=8)
             self._dns_progress_packed = True
         self.dns_progress.start(12)
         self.tree_dns.delete(*self.tree_dns.get_children())
         for srv in servers:
-            self.tree_dns.insert("", "end", values=(srv["name"], srv.get("country", ""),
-                                                    srv["ip"], "…", "…", "…", "проверяю"))
+            self.tree_dns.insert("", "end", values=(srv["name"], "", srv["ip"],
+                                                    "…", "…", "…", "проверяю"))
 
         def worker():
             try:
-                results = DNSMOD.benchmark_all(servers, timeout=1.5, workers=12,
-                                             check_doh=True, rounds=3)
+                results = DNSMOD.benchmark_all(servers, timeout=1.3, workers=16,
+                                               check_doh=True, rounds=3)
             except Exception as e:
                 results = []
                 self.ui(lambda: self.dns_status.configure(text="Ошибка проверки: %s" % e))
@@ -1331,6 +1421,9 @@ class App(tk.Tk):
             messagebox.showinfo("HaswellProxy", "Сначала дождитесь окончания проверки.")
             return
         bi = DNSMOD.recommend(results)
+        if bi is None:
+            messagebox.showinfo("HaswellProxy", "Ни один сервер пока не ответил.")
+            return
         b = results[bi]
         self.clipboard_clear()
         self.clipboard_append(b["ip"])

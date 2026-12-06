@@ -569,6 +569,18 @@ async def main(total=0):
     ok("16. ручной ввод сервера Amnezia: 5 форматов разобраны, 4 мусора отклонены",
        bad_ok and rejected == 4, "отклонено %d/4" % rejected)
 
+    # ---- 18. список DNS-серверов: данные целы, адреса не дублируются ----
+    dnsmod = _load_dns()
+    groups = dnsmod.DNS_GROUPS
+    ips = [srv["ip"] for srv in dnsmod.KNOWN_DNS]
+    bad_ips = [ip for ip in ips if not _looks_like_ipv4(ip)]
+    dup = sorted({ip for ip in ips if ips.count(ip) > 1})
+    companies = set(srv["company"] for srv in dnsmod.KNOWN_DNS)
+    ok("18. список DNS: %d компаний, %d серверов, без дублей и мусора"
+       % (len(companies), len(ips)),
+       len(groups) >= 10 and len(ips) >= 30 and not bad_ips and not dup,
+       ("плохие IP: %s, дубли: %s" % (bad_ips[:3], dup[:3])) if (bad_ips or dup) else "")
+
     # ---- 17b. внешний IP не хардкодится, сообщение работает и без него ----
     msg_no_pub = share.message("", 10808, 10809, lan_ip="192.168.1.10")
     ok("17b. параметры для телефона: без внешнего IP — по домашнему адресу, без хардкода",
@@ -586,6 +598,24 @@ async def main(total=0):
     if FAILED:
         print("Провалено:", ", ".join(FAILED))
         sys.exit(1)
+
+
+def _load_dns():
+    import importlib.util as _ilu
+    spec2 = _ilu.spec_from_file_location("hp_dns_list", os.path.join(HERE, "dns_servers.py"))
+    mod = _ilu.module_from_spec(spec2)
+    spec2.loader.exec_module(mod)
+    return mod
+
+
+def _looks_like_ipv4(value):
+    parts = str(value).split(".")
+    if len(parts) != 4:
+        return False
+    for p in parts:
+        if not p.isdigit() or int(p) > 255:
+            return False
+    return True
 
 
 def _test_dns_measure():
