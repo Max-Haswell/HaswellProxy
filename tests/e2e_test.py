@@ -601,6 +601,23 @@ async def main(total=0):
     dnsf_ok, dnsf_extra = await _test_relay_dns_fallback()
     ok("20. DNS по TCP, если выход не умеет UDP", dnsf_ok, dnsf_extra)
 
+    # ---- 21. сортировка компаний по пингу ----
+    res_sort = [
+        {"company": "Медленная", "name": "m", "ip": "10.0.0.1", "best": 400},
+        {"company": "Быстрая", "name": "b1", "ip": "10.0.0.2", "best": 20},
+        {"company": "Молчит", "name": "x", "ip": "10.0.0.3", "best": None},
+        {"company": "Средняя", "name": "s", "ip": "10.0.0.4", "best": 90},
+        {"company": "Быстрая", "name": "b2", "ip": "10.0.0.5", "best": 15},
+    ]
+    order_ping, _ = dnsmod.order_companies(res_sort, "ping")
+    order_list, _ = dnsmod.order_companies(res_sort, "list")
+    servers_ping = dnsmod.order_servers(res_sort, [1, 4], "ping")
+    ok("21. сортировка DNS: по низкому пингу, без ответа — в конце",
+       order_ping == ["Быстрая", "Средняя", "Медленная", "Молчит"]
+       and order_list == ["Медленная", "Быстрая", "Молчит", "Средняя"]
+       and servers_ping == [4, 1],
+       "порядок: %s" % ", ".join(order_ping))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

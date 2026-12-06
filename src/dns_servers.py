@@ -464,6 +464,48 @@ def recommend(results):
     return best_i
 
 
+def ping_key(result):
+    """Ключ сортировки: сначала ответившие, затем по возрастанию задержки."""
+    return (result.get("best") is None, result.get("best") or 10 ** 9)
+
+
+def group_by_company(results):
+    """Результаты по компаниям: (порядок появления, {компания: [индексы]})."""
+    order, by_company = [], {}
+    for i, r in enumerate(results):
+        company = r.get("company") or r.get("name")
+        if company not in by_company:
+            by_company[company] = []
+            order.append(company)
+        by_company[company].append(i)
+    return order, by_company
+
+
+def order_companies(results, mode="ping"):
+    """
+    Компании для таблицы DNS.
+
+    mode="ping" — сверху компании с самым низким пингом (молчащие — в конце),
+    иначе — исходный порядок списка. Возвращает (порядок, {компания: [индексы]}).
+    """
+    order, by_company = group_by_company(results)
+    if mode != "ping":
+        return order, by_company
+
+    def company_key(company):
+        best = min(ping_key(results[i]) for i in by_company[company])
+        return (best[0], best[1], str(company).lower())
+
+    return sorted(order, key=company_key), by_company
+
+
+def order_servers(results, indexes, mode="ping"):
+    """Серверы внутри компании: по пингу или как в списке."""
+    if mode != "ping":
+        return list(indexes)
+    return sorted(indexes, key=lambda i: ping_key(results[i]))
+
+
 def company_summary(groups, results):
     """Сводит результаты по компаниям: лучший сервер внутри каждой группы."""
     by_company = {}

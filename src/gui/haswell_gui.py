@@ -1137,7 +1137,8 @@ class App(tk.Tk):
         top = Card(self.tab_dns, "DNS-серверы по компаниям",
                    "проверяются ВСЕ серверы и все их режимы (обычный, семейный, с блокировкой "
                    "рекламы). «DNS, мс» — минимум из 3 настоящих запросов, «Пинг, мс» — TCP:53, "
-                   "как ping в консоли, DoH — когда UDP режут. Проверка стартует сама.")
+                   "как ping в консоли, DoH — когда UDP режут. Проверка стартует сама. "
+                   "Кнопка «Сортировка» ставит наверх компании с самым низким пингом.")
         top.pack(fill="x", padx=12, pady=(12, 8))
 
         bar = tk.Frame(top.body, bg=C.bg2)
@@ -1146,6 +1147,12 @@ class App(tk.Tk):
                    command=lambda: self._dns_start_benchmark()).pack(side="left")
         ttk.Button(bar, text="Скопировать лучший как DNS",
                    command=self._dns_copy_best).pack(side="left", padx=8)
+
+        # Сортировка: по пингу (быстрые компании сверху) или как в списке
+        self._dns_sort = getattr(self, "_dns_sort", "ping")
+        self.btn_dns_sort = ttk.Button(bar, command=self._dns_toggle_sort)
+        self.btn_dns_sort.pack(side="left")
+        self._dns_sort_label()
 
         self.dns_progress = ttk.Progressbar(bar, mode="indeterminate", length=120)
         self._dns_progress_packed = False
@@ -1219,6 +1226,22 @@ class App(tk.Tk):
             self._dns_open_groups.add(company)
         self._dns_redraw()
 
+    def _dns_sort_label(self):
+        """Надпись на кнопке сортировки: что включено сейчас."""
+        mode = getattr(self, "_dns_sort", "ping")
+        btn = getattr(self, "btn_dns_sort", None)
+        if btn is not None:
+            btn.configure(text=("Сортировка: по пингу ▲" if mode == "ping"
+                                else "Сортировка: по списку"))
+
+    def _dns_toggle_sort(self):
+        """Переключает порядок: по возрастанию пинга ↔ исходный порядок компаний."""
+        self._dns_sort = "list" if getattr(self, "_dns_sort", "ping") == "ping" else "ping"
+        self._dns_sort_label()
+        self._dns_redraw()
+        self.log("DNS: сортировка %s" % ("по пингу (быстрые сверху)"
+                                         if self._dns_sort == "ping" else "по списку"))
+
     def _dns_redraw(self):
         """Строит таблицу: компания → все её серверы (все режимы)."""
         tree = self.tree_dns
@@ -1230,19 +1253,13 @@ class App(tk.Tk):
 
         best_i = DNSMOD.recommend(results)
 
-        order = []
-        by_company = {}
-        for i, r in enumerate(results):
-            company = r.get("company") or r["name"]
-            if company not in by_company:
-                by_company[company] = []
-                order.append(company)
-            by_company[company].append(i)
+        mode = getattr(self, "_dns_sort", "ping")
+        # по пингу — компании с самым низким пингом сверху, молчащие в конце
+        order, by_company = DNSMOD.order_companies(results, mode)
 
         for company in order:
-            items = by_company[company]
-            bi = min(items, key=lambda i: (results[i]["best"] is None,
-                                           results[i]["best"] or 10 ** 9))
+            items = DNSMOD.order_servers(results, by_company[company], mode)
+            bi = min(by_company[company], key=lambda i: DNSMOD.ping_key(results[i]))
             br = results[bi]
             is_open = company in self._dns_open_groups
             arrow = "▼" if is_open else "▶"
