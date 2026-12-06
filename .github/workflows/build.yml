@@ -96,21 +96,6 @@ jobs:
             release_notes.md
           if-no-files-found: error
 
-      # Полноценный релиз (не pre-release): заголовок «HaswellProxy <версия>»,
-      # в описании — список изменений на русском со ссылками на коммиты.
-      - name: Publish release
-        if: github.event_name != 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.notes.outputs.tag }}
-          name: ${{ steps.notes.outputs.title }}
-          body_path: release_notes.md
-          prerelease: false
-          # без этого тег создаётся от main, а не от собранного коммита
-          target_commitish: ${{ github.sha }}
-          make_latest: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
-          files: HaswellProxy.zip
-
       # Ручной релиз с тегом vX.Y.Z — просто прикрепляем к нему архив.
       - name: Attach to release
         if: github.event_name == 'release'
@@ -202,9 +187,42 @@ jobs:
           if-no-files-found: error
 
       - name: Attach APK to release
-        if: github.event_name != 'release'
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build.outputs.tag }}
           name: ${{ needs.build.outputs.title }}
           files: HaswellProxy-Android.apk
+
+  # ------------------------------------------------------------------ релиз
+  # Релиз создаётся ТОЛЬКО когда собрались и архив, и APK: если сборка APK упала,
+  # номер версии не сгорает и следующий релиз остаётся ровно +1.
+  release:
+    needs: [build, apk]
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачать артефакты
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Что прикладываем к релизу
+        run: ls -l dist
+
+      # Полноценный релиз (не pre-release): заголовок «HaswellProxy <версия>»,
+      # в описании — список изменений на русском со ссылками на коммиты.
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: ${{ needs.build.outputs.title }}
+          body_path: dist/release_notes.md
+          prerelease: false
+          # без этого тег создаётся от main, а не от собранного коммита
+          target_commitish: ${{ github.sha }}
+          make_latest: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
+          files: |
+            dist/HaswellProxy.zip
+            dist/HaswellProxy-Android.apk
