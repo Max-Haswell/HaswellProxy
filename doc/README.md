@@ -4,6 +4,9 @@
 плюс **общий прокси для телефона** (WhatsApp/Telegram). Всё в одном окне, на русском,
 собирается в `HaswellProxy.exe` одним кликом.
 
+[![build-exe](https://github.com/Max-Haswell/HaswellProxy/actions/workflows/build.yml/badge.svg)](https://github.com/Max-Haswell/HaswellProxy/actions/workflows/build.yml)
+[![latest build](https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-HaswellProxy.zip-blue)](https://github.com/Max-Haswell/HaswellProxy/releases/download/latest/HaswellProxy.zip)
+
 ---
 
 ## Быстрый старт
