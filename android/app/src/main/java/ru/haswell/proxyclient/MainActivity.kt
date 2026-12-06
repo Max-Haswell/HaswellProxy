@@ -202,31 +202,38 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------- выбор приложений
 
+    private data class AppEntry(val pkg: String, val label: String, val system: Boolean)
+
     private fun showAppPicker() {
         val pm = packageManager
-        val packages = pm.getInstalledPackages(PackageManager.GET_PERMISSIONS)
-        val internet = packages
-            .filter { pkg ->
-                pkg.packageName != packageName &&
-                    pkg.requestedPermissions?.contains(android.Manifest.permission.INTERNET) == true
+        val entries = ArrayList<AppEntry>()
+
+        for (pkg in pm.getInstalledPackages(PackageManager.GET_PERMISSIONS)) {
+            if (pkg.packageName == packageName) continue
+            val perms = pkg.requestedPermissions
+            if (perms == null || !perms.contains(android.Manifest.permission.INTERNET)) continue
+            val info = pkg.applicationInfo ?: continue
+            val label = pm.getApplicationLabel(info).toString()
+            val system = (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            entries.add(AppEntry(pkg.packageName, label, system))
+        }
+
+        entries.sortWith(Comparator<AppEntry> { a, b ->
+            if (a.system != b.system) {
+                if (a.system) 1 else -1
+            } else {
+                a.label.compareTo(b.label, ignoreCase = true)
             }
-            .map { pkg ->
-                val label = pkg.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
-                    ?: pkg.packageName
-                Triple(pkg.packageName, label, (pkg.applicationInfo?.flags ?: 0) and
-                    android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0)
-            }
-            .sortedWith(compareByDescending<Triple<String, String, Boolean>> { !it.third }
-                .thenBy { it.second.lowercase() })
+        })
+
+        val labels = Array(entries.size) { entries[it].label }
+        val checked = BooleanArray(entries.size) { allowedApps.contains(entries[it].pkg) }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle("Через туннель пойдут")
-            .setMultiChoiceItems(
-                packages.map { it.second }.toTypedArray(),
-                packages.map { allowedApps.contains(it.first) }.toTypedArray()
-            ) { _, which, checked ->
-                val pkg = packages[which].first
-                if (checked) allowedApps.add(pkg) else allowedApps.remove(pkg)
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = entries[which].pkg
+                if (isChecked) allowedApps.add(pkg) else allowedApps.remove(pkg)
             }
             .setPositiveButton("Готово") { _, _ ->
                 saveSettings()
@@ -239,11 +246,14 @@ class MainActivity : Activity() {
             }
             .create()
 
-        // Чекбоксы прокручиваемого списка: делаем компактнее
+        // Список с галочками: делаем повыше, но не на весь экран
         dialog.setOnShowListener {
             val list = dialog.listView
-            list.layoutParams?.height = dp(420)
-            list.requestLayout()
+            val lp = list.layoutParams
+            if (lp != null) {
+                lp.height = dp(420)
+                list.layoutParams = lp
+            }
         }
         dialog.show()
     }
