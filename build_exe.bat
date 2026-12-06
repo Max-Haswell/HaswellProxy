@@ -68,6 +68,7 @@ set "ADDDATA=%ADDDATA% --add-data src\portforward.py;."
 set "ADDDATA=%ADDDATA% --add-data src\amnezia_lookup.py;."
 set "ADDDATA=%ADDDATA% --add-data src\groups.json;."
 set "ADDDATA=%ADDDATA% --add-data src\icon.png;."
+set "ADDDATA=%ADDDATA% --add-data VERSION;."
 
 set "ICONOPT="
 if exist "src\icon.ico" set "ICONOPT=--icon src\icon.ico"

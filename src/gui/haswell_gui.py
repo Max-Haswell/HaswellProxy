@@ -44,8 +44,25 @@ ENGINE_PATH = os.path.join(RES_DIR, "haswell_engine.py")
 CONFIG_PATH = os.path.join(APP_DIR, "haswellproxy.json")
 ICON_PATH = os.path.join(RES_DIR, "icon.png")
 
-VERSION = "4.2.0"
 APP_TITLE = "HaswellProxy"
+
+
+def read_version():
+    """Версия из файла VERSION (в exe он вложен рядом), иначе — запасное значение."""
+    for path in (os.path.join(RES_DIR, "VERSION"),
+                 os.path.join(ROOT, "..", "VERSION"),
+                 os.path.join(ROOT, "VERSION")):
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                value = f.read().strip()
+            if value:
+                return value
+        except OSError:
+            continue
+    return "4.2.2"
+
+
+VERSION = read_version()
 
 
 # ============================================================================
@@ -1115,73 +1132,12 @@ class App(tk.Tk):
         self._dns_running = True
         self._dns_start_benchmark(first_run=True)
 
-    def _dns_start_benchmark(self, first_run=False):
-        if getattr(self, "_dns_busy", False):
-            return
-        self._dns_busy = True
-        servers = DNSMOD.KNOWN_DNS
-        self.dns_status.configure(
-            text="Проверяю %d DNS-серверов настоящими DNS-запросами…" % len(servers))
-        if not self._dns_progress_packed:
-            self.dns_progress.pack(side="right", padx=8)
-            self._dns_progress_packed = True
-        self.dns_progress.start(12)
-
-        # заполняем таблицу строками «проверяю…»
-        self.tree_dns.delete(*self.tree_dns.get_children())
-        for srv in servers:
-            self.tree_dns.insert("", "end", values=(srv["name"], srv["ip"], "проверяю…", "", ""),
-                                 tags=())
-
-        def worker():
-            try:
-                results = DNSMOD.benchmark_all(servers, timeout=1.5, check_doh=True)
-            except Exception as e:
-                results = []
-                self.ui(lambda: self.dns_status.configure(text="Ошибка проверки: %s" % e))
-            self.ui(lambda: self._dns_apply(results))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _dns_apply(self, results):
-        self.dns_progress.stop()
-        if self._dns_progress_packed:
-            self.dns_progress.pack_forget()
-            self._dns_progress_packed = False
-        self._dns_busy = False
-        children = self.tree_dns.get_children()
-        best_i = DNSMOD.recommend(results)
-        ok_count = 0
-        for i, (child, r) in enumerate(zip(children, results)):
-            udp = ("%.0f" % r["ms"]) if r["ms"] is not None else "—"
-            doh = ("%.0f" % r["doh_ms"]) if r.get("doh_ms") is not None else (
-                "нет" if r.get("doh_err") else "—")
-            state = "ok" if r["ms"] is not None else (r["err"] or "нет ответа")
-            if r["ms"] is not None:
-                ok_count += 1
-            tag = ""
-            if i == best_i:
-                state = "★ лучший сейчас"
-                tag = "good"
-            elif r["ms"] is not None:
-                tag = "good" if r["ms"] < 80 else ("warn" if r["ms"] < 300 else "bad")
-            else:
-                tag = "bad"
-            self.tree_dns.item(child, values=(r["name"], r["ip"], udp, doh, state), tags=(tag,))
-
-        if best_i is not None:
-            b = results[best_i]
-            self.dns_status.configure(
-                text="Готово: %d из %d отвечают. Лучший: %s (%s) — %.0f мс."
-                     % (ok_count, len(results), b["name"], b["ip"], b["best"]))
-            self.log("DNS: лучший %s (%s) — %.0f мс" % (b["name"], b["ip"], b["best"]))
-        else:
-            self.dns_status.configure(text="Ни один DNS-сервер не ответил.")
-
     # ---------------- вкладка «DNS» ----------------
     def _build_dns(self):
         top = Card(self.tab_dns, "DNS-серверы по компаниям",
-                   "замер настоящими DNS-запросами (UDP:53), при блокировке — по DoH (HTTPS). "
+                   "замер настоящими DNS-запросами (UDP:53): 3 запроса подряд, в зачёт идёт "
+                   "лучший — без «холодной» рекурсии. «Пинг, мс» — TCP:53, та же задержка сети, "
+                   "что показывает ping в консоли. DoH — когда UDP режут. "
                    "Проверка запускается сама при открытии вкладки.")
         top.pack(fill="x", padx=12, pady=(12, 8))
 
@@ -1211,13 +1167,15 @@ class App(tk.Tk):
                    "Двойной клик раскрывает все серверы компании.")
         tbl.pack(fill="both", expand=True, padx=12, pady=(0, 8))
 
-        self.tree_dns = self._make_tree(tbl.body, ("company", "country", "ip", "udp", "doh", "state"),
-                                        {"company": ("Компания / сервер", 270, "w"),
-                                         "country": ("Страна", 100, "w"),
-                                         "ip": ("IP", 160, "w"),
-                                         "udp": ("UDP, мс", 90, "e"),
-                                         "doh": ("DoH, мс", 90, "e"),
-                                         "state": ("Состояние", 230, "w")}, height=12)
+        self.tree_dns = self._make_tree(tbl.body, ("company", "country", "ip", "udp", "tcp",
+                                                   "doh", "state"),
+                                        {"company": ("Компания / сервер", 250, "w"),
+                                         "country": ("Страна", 95, "w"),
+                                         "ip": ("IP", 145, "w"),
+                                         "udp": ("DNS, мс", 80, "e"),
+                                         "tcp": ("Пинг, мс", 80, "e"),
+                                         "doh": ("DoH, мс", 80, "e"),
+                                         "state": ("Состояние", 210, "w")}, height=12)
         self.tree_dns.master.pack(fill="both", expand=True)
         self.tree_dns.bind("<Double-1>", self._dns_toggle_group)
 
@@ -1269,9 +1227,10 @@ class App(tk.Tk):
                 bi, br = min(items, key=lambda x: (x[1]["best"] is None, x[1]["best"] or 10 ** 9))
                 is_best = (bi == best_i)
                 arrow = "▼" if company in self._dns_open_groups else "▶"
-                vals = (u"%s %s" % (arrow, company), br.get("country") or items[0][1].get("country", ""),
-                        br["ip"], ("%.0f" % br["best"]) if br["best"] is not None else "—",
-                        ("%.0f" % br["doh_ms"]) if br.get("doh_ms") else "—",
+                vals = (u"%s %s" % (arrow, company),
+                        br.get("country") or items[0][1].get("country", ""),
+                        br["ip"], self._ms_cell(br.get("ms")),
+                        self._ms_cell(br.get("tcp_ms")), self._ms_cell(br.get("doh_ms")),
                         self._dns_state_text(br, is_best))
                 tag = self._dns_tag(br, is_best)
                 iid = self.tree_dns.insert("", "end", values=vals, tags=(tag,))
@@ -1279,9 +1238,9 @@ class App(tk.Tk):
                     for j, r in items:
                         self.tree_dns.insert("", "end", values=(
                             "    " + r.get("short", r["name"]), "",
-                            r["ip"], ("%.0f" % r["ms"]) if r["ms"] is not None else "—",
-                            ("%.0f" % r["doh_ms"]) if r.get("doh_ms") else "—",
-                            "таймаут UDP" if r["ms"] is None else ("ok")),
+                            r["ip"], self._ms_cell(r.get("ms")),
+                            self._ms_cell(r.get("tcp_ms")), self._ms_cell(r.get("doh_ms")),
+                            self._dns_state_text(r, False)),
                             tags=(self._dns_tag(r, False),))
 
     @staticmethod
@@ -1300,10 +1259,14 @@ class App(tk.Tk):
             return "bad"
         return "good" if r["best"] < 80 else ("warn" if r["best"] < 300 else "bad")
 
+    @staticmethod
+    def _ms_cell(value):
+        return ("%.0f" % value) if value is not None else "—"
+
     def _dns_row_values(self, r, is_best):
         return (r.get("company") or r["name"], r.get("country", ""), r["ip"],
-                ("%.0f" % r["ms"]) if r["ms"] is not None else "—",
-                ("%.0f" % r["doh_ms"]) if r.get("doh_ms") else "—",
+                self._ms_cell(r.get("ms")), self._ms_cell(r.get("tcp_ms")),
+                self._ms_cell(r.get("doh_ms")),
                 self._dns_state_text(r, is_best))
 
     def _dns_start_benchmark(self, first_run=False):
@@ -1320,11 +1283,12 @@ class App(tk.Tk):
         self.tree_dns.delete(*self.tree_dns.get_children())
         for srv in servers:
             self.tree_dns.insert("", "end", values=(srv["name"], srv.get("country", ""),
-                                                    srv["ip"], "…", "", "проверяю"))
+                                                    srv["ip"], "…", "…", "…", "проверяю"))
 
         def worker():
             try:
-                results = DNSMOD.benchmark_all(servers, timeout=3.0, workers=64)
+                results = DNSMOD.benchmark_all(servers, timeout=1.5, workers=12,
+                                             check_doh=True, rounds=3)
             except Exception as e:
                 results = []
                 self.ui(lambda: self.dns_status.configure(text="Ошибка проверки: %s" % e))
@@ -1342,14 +1306,22 @@ class App(tk.Tk):
         self._dns_redraw()
 
         best_i = DNSMOD.recommend(results)
-        ok = sum(1 for r in results if r["ms"] is not None)
+        ok = sum(1 for r in results
+                 if r.get("ms") is not None or r.get("tcp_ms") is not None
+                 or r.get("doh_ms") is not None)
+        blocked = sum(1 for r in results if r.get("ms") is None)
         if best_i is not None:
             b = results[best_i]
+            ping = ("%.0f мс" % b["tcp_ms"]) if b.get("tcp_ms") is not None else "—"
             self.dns_status.configure(
-                text="Готово: %d из %d отвечают. Лучший: %s — %s, %.0f мс."
-                     % (ok, len(results), b.get("company") or b["name"], b["ip"], b["best"]))
+                text="Готово: %d из %d отвечают. Лучший: %s — %s, DNS %.0f мс, пинг %s."
+                     % (ok, len(results), b.get("company") or b["name"], b["ip"],
+                        b["best"], ping))
             self.log("DNS: лучший %s (%s) — %.0f мс"
                      % (b.get("company") or b["name"], b["ip"], b["best"]))
+            if blocked:
+                self.log("DNS: у %d из %d UDP не прошёл (фильтр или блокировка), "
+                         "смотрите колонки «Пинг» и «DoH»" % (blocked, len(results)))
         else:
             self.dns_status.configure(text="Ни один DNS-сервер не ответил.")
 

@@ -15,6 +15,7 @@ dns_servers.py — известные DNS-серверы, сгруппирова
 import concurrent.futures as cf
 import json
 import os
+import http.client
 import random
 import socket
 import struct
@@ -171,124 +172,251 @@ for _g in DNS_GROUPS:
 
 DNS_PORT = 53
 
+# Имя, по которому гоняем запрос. Популярное — значит после первого запроса
+# сервер держит ответ в кэше, и замер показывает сеть, а не рекурсию.
+PROBE_NAME = "example.com"
 
-def ping_dns_udp(ip, timeout=2.0, qname="example.com"):
-    """Настоящий DNS-запрос по UDP:53. Возвращает (ms, None) или (None, ошибка)."""
-    t0 = time.perf_counter()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(timeout)
-    try:
+# Сколько запросов на сервер делаем (первый прогревает кэш, остальные — чистый RTT).
+DEFAULT_ROUNDS = 3
+
+
+def build_query(qname, qtype=1, tid=None):
+    """Собирает DNS-запрос в wire-формате. Возвращает (id, bytes)."""
+    if tid is None:
         tid = random.randint(0, 0xFFFF)
-        header = struct.pack("!HHHHHH", tid, 0x0100, 1, 0, 0, 0)
-        q = b""
-        for part in qname.rstrip(".").split("."):
-            q += bytes([len(part)]) + part.encode("idna")
-        q += b"\x00" + struct.pack("!HH", 1, 1)
-        sock.sendto(header + q, (ip, DNS_PORT))
-        data, _ = sock.recvfrom(1024)
-        ms = (time.perf_counter() - t0) * 1000.0
-        if len(data) >= 2 and struct.unpack("!H", data[:2])[0] != tid:
-            return round(ms, 1), "ответ не совпал по ID"
-        return round(ms, 1), None
+    header = struct.pack("!HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+    q = b""
+    for part in qname.rstrip(".").split("."):
+        q += bytes([len(part)]) + part.encode("idna")
+    q += b"\x00" + struct.pack("!HH", qtype, 1)
+    return tid, header + q
+
+
+def probe_udp_once(ip, qname=PROBE_NAME, timeout=1.5):
+    """
+    Один DNS-запрос по UDP:53. Возвращает (ms, ошибка).
+
+    Сокет именно connect()-нутый: тогда ICMP «порт недоступен» приходит как
+    ошибка сразу, а не висит до таймаута.
+    """
+    sock = None
+    try:
+        tid, msg = build_query(qname)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(timeout)
+        sock.connect((ip, DNS_PORT))
+        t0 = time.perf_counter()
+        sock.send(msg)
+        while True:
+            data = sock.recv(2048)
+            if len(data) >= 2 and struct.unpack("!H", data[:2])[0] == tid:
+                break
+            # чужой ответ (или мусор) — ждём свой
+        return round((time.perf_counter() - t0) * 1000.0, 1), None
     except socket.timeout:
-        return None, "таймаут UDP"
+        return None, "нет ответа UDP"
+    except ConnectionRefusedError:
+        return None, "UDP закрыт"
+    except OSError as e:
+        return None, (e.strerror or "сеть недоступна")[:40]
     except Exception as e:
         return None, str(e)[:40]
     finally:
-        try:
-            sock.close()
-        except Exception:
-            pass
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
 
 
-def ping_doh(url, timeout=2.5):
-    """DoH-запрос поверх HTTPS. Возвращает (ms, None) или (None, ошибка)."""
+def measure_udp(ip, timeout=1.5, rounds=DEFAULT_ROUNDS, qname=PROBE_NAME):
+    """
+    Замер UDP: несколько запросов подряд, первый — прогрев кэша.
+
+    Возвращает (ms, ошибка, samples):
+      ms — минимум по «прогретым» запросам (это и есть честный RTT),
+      samples — все удачные замеры, чтобы было видно разброс.
+    """
+    samples = []
+    last_err = None
+    for i in range(max(1, rounds)):
+        ms, err = probe_udp_once(ip, qname=qname, timeout=timeout)
+        if ms is None:
+            last_err = err
+            # первый запрос мог потеряться — остальные попытки всё равно делаем
+            continue
+        samples.append(ms)
+
+    if not samples:
+        return None, last_err or "нет ответа UDP", []
+
+    # Первый ответ мог быть «холодным» (сервер шёл к корневым за ответом).
+    warm = samples[1:] if len(samples) > 1 else samples
+    return round(min(warm), 1), None, samples
+
+
+def ping_dns_udp(ip, timeout=2.0, qname=PROBE_NAME):
+    """Совместимость со старым кодом: один замер UDP."""
+    ms, err, _ = measure_udp(ip, timeout=timeout, rounds=1, qname=qname)
+    return ms, err
+
+
+def ping_dns_tcp(ip, timeout=2.0):
+    """
+    Пинг по TCP:53 — то же, что показывает ping в консоли (задержка сети),
+    но не требует прав администратора, как ICMP.
+    """
+    t0 = time.perf_counter()
+    sock = None
+    try:
+        sock = socket.create_connection((ip, DNS_PORT), timeout=timeout)
+        return round((time.perf_counter() - t0) * 1000.0, 1), None
+    except socket.timeout:
+        return None, "TCP закрыт/таймаут"
+    except ConnectionRefusedError:
+        return None, "TCP закрыт"
+    except OSError as e:
+        return None, (e.strerror or "сеть недоступна")[:40]
+    except Exception as e:
+        return None, str(e)[:40]
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def _doh_conn(url, timeout):
+    """HTTPSConnection на нужный хост, путь и заголовки для DoH-запроса."""
+    import base64
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    path = parts.path or "/dns-query"
+    headers = {"User-Agent": "HaswellProxy/4.2", "Connection": "keep-alive"}
+
+    if parts.query:
+        # JSON-API: адрес уже содержит name=...&type=...
+        full_path = path + "?" + parts.query
+        headers["Accept"] = "application/dns-json"
+    else:
+        # RFC 8484: DNS-сообщение в base64url
+        _, msg = build_query(PROBE_NAME)
+        token = base64.urlsafe_b64encode(msg).decode("ascii").rstrip("=")
+        full_path = path + "?dns=" + token
+        headers["Accept"] = "application/dns-message"
+
+    conn = http.client.HTTPSConnection(parts.netloc, timeout=timeout)
+    return conn, full_path, headers
+
+
+def ping_doh(url, timeout=2.5, rounds=2):
+    """
+    DoH-запрос поверх HTTPS. Первый запрос включает TLS-рукопожатие,
+    поэтому в замер идёт второй (соединение уже открыто) — иначе цифра
+    выглядит в разы хуже реальной.
+
+    Возвращает (ms, ошибка).
+    """
     if not url:
         return None, "DoH не указан"
-    t0 = time.perf_counter()
+
+    conn = None
+    samples = []
+    last_err = None
     try:
-        req = urllib.request.Request(url, headers={
-            "Accept": "application/dns-json",
-            "User-Agent": "proxyhop-dns-check/1.1",
-        })
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp.read(256)
-        return round((time.perf_counter() - t0) * 1000.0, 1), None
+        conn, full_path, headers = _doh_conn(url, timeout)
+        for i in range(max(2, rounds)):
+            t0 = time.perf_counter()
+            conn.request("GET", full_path, headers=headers)
+            resp = conn.getresponse()
+            resp.read(512)
+            if resp.status != 200:
+                return None, "DoH HTTP %d" % resp.status
+            samples.append(round((time.perf_counter() - t0) * 1000.0, 1))
+        return round(min(samples), 1), None
     except Exception as e:
-        return None, str(e)[:60]
+        last_err = str(e)[:60]
+        return None, last_err
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
-def benchmark_one(server, timeout=3.0):
-    udp_ms, udp_err = ping_dns_udp(server["ip"], timeout=timeout)
+def measure_server(server, timeout=1.5, rounds=DEFAULT_ROUNDS, check_doh=True):
+    """Полный замер одного сервера: UDP (min), TCP-пинг, при нужде DoH."""
+    udp_ms, udp_err, samples = measure_udp(server["ip"], timeout=timeout, rounds=rounds)
+    tcp_ms, tcp_err = ping_dns_tcp(server["ip"], timeout=max(1.0, timeout))
+
     doh_ms = None
     doh_err = None
-    if udp_err and server.get("doh"):
-        doh_ms, doh_err = ping_doh(server["doh"], timeout=max(2.0, timeout))
+    want_doh = check_doh or udp_ms is None
+    if want_doh and server.get("doh"):
+        doh_ms, doh_err = ping_doh(server["doh"], timeout=max(2.5, timeout))
+
+    best = udp_ms
+    if best is None:
+        best = tcp_ms
+    if best is None:
+        best = doh_ms
+
+    err = udp_err
+    if err is None and udp_ms is None:
+        err = tcp_err or doh_err
+
     return {
-        "name": server["name"],
+        "name": server.get("name", ""),
         "company": server.get("company", ""),
         "country": server.get("country", ""),
         "short": server.get("short", ""),
         "ip": server["ip"],
         "ms": udp_ms,
-        "err": udp_err,
+        "err": err,
+        "samples": samples,
+        "tcp_ms": tcp_ms,
+        "tcp_err": tcp_err,
         "doh_ms": doh_ms,
         "doh_err": doh_err,
-        "best": udp_ms if udp_ms is not None else doh_ms,
+        "best": best,
     }
 
 
-def benchmark_all(servers=None, timeout=3.0, workers=64, rounds=1):
+def benchmark_all(servers=None, timeout=1.5, workers=12,
+                  check_doh=True, rounds=DEFAULT_ROUNDS):
     """
-    Параллельный замер. Сначала все UDP-запросы в одном пуле, потом — 
-    все DoH-запросы для провалившихся в другом. Так задержка не накапливается.
+    Параллельный замер всех серверов.
+
+    check_doh=True — мерить DoH у всех (медленнее, зато видно, кто вообще жив
+    при заблокированном UDP). False — только у тех, у кого UDP не ответил.
     """
-    import concurrent.futures as cf
     servers = servers or KNOWN_DNS
     if not servers:
         return []
+
     n = len(servers)
+    out = [None] * n
 
-    # --- фаза 1: UDP для всех ---
-    phase1 = [None] * n
+    def job(i):
+        try:
+            out[i] = measure_server(servers[i], timeout=timeout,
+                                    rounds=rounds, check_doh=check_doh)
+        except Exception as e:  # один сломанный сервер не должен ронять всё
+            srv = servers[i]
+            out[i] = {
+                "name": srv.get("name", ""), "company": srv.get("company", ""),
+                "country": srv.get("country", ""), "short": srv.get("short", ""),
+                "ip": srv["ip"], "ms": None, "err": str(e)[:40], "samples": [],
+                "tcp_ms": None, "tcp_err": None, "doh_ms": None, "doh_err": None,
+                "best": None,
+            }
 
-    def udp_job(i, srv):
-        phase1[i] = ping_dns_udp(srv["ip"], timeout=timeout)
-
-    with cf.ThreadPoolExecutor(max_workers=min(workers, n)) as ex:
-        for f in [ex.submit(udp_job, i, s) for i, s in enumerate(servers)]:
-            f.result()
-
-    # --- фаза 2: DoH только для провалившихся, тоже параллельно ---
-    failed = [i for i in range(n) if phase1[i][0] is None and servers[i].get("doh")]
-    doh_results = {}
-
-    def doh_job(i):
-        srv = servers[i]
-        doh_results[i] = ping_doh(srv["doh"], timeout=max(2.5, timeout))
-
-    if failed:
-        with cf.ThreadPoolExecutor(max_workers=min(32, max(1, len(failed)))) as ex:
-            for f in [ex.submit(doh_job, i) for i in failed]:
-                f.result()
-
-    # --- сборка ---
-    out = []
-    for i, srv in enumerate(servers):
-        udp_ms, udp_err = phase1[i]
-        doh_ms, doh_err = doh_results.get(i, (None, None))
-        out.append({
-            "name": srv["name"],
-            "company": srv.get("company", ""),
-            "country": srv.get("country", ""),
-            "short": srv.get("short", ""),
-            "ip": srv["ip"],
-            "ms": udp_ms,
-            "err": udp_err,
-            "doh_ms": doh_ms,
-            "doh_err": doh_err,
-            "best": udp_ms if udp_ms is not None else doh_ms,
-        })
+    # Не заваливаем сеть пачкой: 12 потоков достаточно и не рвёт NAT.
+    with cf.ThreadPoolExecutor(max_workers=max(1, min(workers, n))) as ex:
+        list(ex.map(job, range(n)))
     return out
 
 
@@ -372,9 +500,10 @@ if __name__ == "__main__":
             current = r["company"]
             print("\n[%s]" % current)
         star = " *" if best and r["ip"] == best["ip"] else "  "
-        ms = ("%6.0f мс" % r["ms"]) if r["ms"] is not None else "  таймаут"
-        doh = ("DoH %.0f мс" % r["doh_ms"]) if r["doh_ms"] else ""
-        print("%s %-34s %-16s %s  %s" % (star, r["name"], r["ip"], ms, doh))
+        udp = ("UDP %5.0f" % r["ms"]) if r["ms"] is not None else "UDP     —"
+        tcp = ("TCP %5.0f" % r["tcp_ms"]) if r.get("tcp_ms") is not None else "TCP     —"
+        doh = ("DoH %5.0f" % r["doh_ms"]) if r.get("doh_ms") else ""
+        print("%s %-34s %-16s %s  %s  %s" % (star, r["name"], r["ip"], udp, tcp, doh))
 
     print("\n=== Итог по компаниям ===")
     for row in company_summary(groups, results):

@@ -569,11 +569,108 @@ async def main(total=0):
     ok("16. ручной ввод сервера Amnezia: 5 форматов разобраны, 4 мусора отклонены",
        bad_ok and rejected == 4, "отклонено %d/4" % rejected)
 
+    # ---- 17. замер DNS: холодный ответ отбрасывается, минимум честный ----
+    dns_ok, dns_extra = _test_dns_measure()
+    ok("17. замер DNS: минимум из 3 запросов, «холодная» рекурсия не в счёт",
+       dns_ok, dns_extra)
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:
         print("Провалено:", ", ".join(FAILED))
         sys.exit(1)
+
+
+def _test_dns_measure():
+    """
+    Поднимает локальный «DNS-сервер» (UDP+TCP) на случайном порту.
+    Первый UDP-ответ искусственно медленный (имитация рекурсии), остальные быстрые.
+    Проверяем, что замер возвращает именно быстрый минимум и что пинг по TCP работает.
+    """
+    import importlib.util as _ilu
+    import socket as _socket
+    import threading as _threading
+    import time as _time
+
+    path = os.path.join(HERE, "dns_servers.py")
+    spec2 = _ilu.spec_from_file_location("hp_dns", path)
+    dns = _ilu.module_from_spec(spec2)
+    spec2.loader.exec_module(dns)
+
+    probe = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+
+    slow, fast = 0.35, 0.004
+    counter = {"n": 0}
+    stop = _threading.Event()
+
+    def udp_server():
+        srv = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", port))
+        srv.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                data, addr = srv.recvfrom(2048)
+            except _socket.timeout:
+                continue
+            except OSError:
+                break
+            counter["n"] += 1
+            if counter["n"] > 1:
+                _time.sleep(fast)
+            else:
+                _time.sleep(slow)
+            try:
+                srv.sendto(data[:2] + b"\x81\x80" + b"\x00" * 10, addr)
+            except OSError:
+                break
+        srv.close()
+
+    def tcp_server():
+        srv = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        srv.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", port))
+        srv.listen(8)
+        srv.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+                conn.close()
+            except _socket.timeout:
+                continue
+            except OSError:
+                break
+        srv.close()
+
+    _threading.Thread(target=udp_server, daemon=True).start()
+    _threading.Thread(target=tcp_server, daemon=True).start()
+    _time.sleep(0.15)
+
+    old_port = dns.DNS_PORT
+    dns.DNS_PORT = port
+    try:
+        ms, err, samples = dns.measure_udp("127.0.0.1", timeout=1.0, rounds=3)
+        tcp_ms, tcp_err = dns.ping_dns_tcp("127.0.0.1", timeout=1.0)
+    finally:
+        dns.DNS_PORT = old_port
+        stop.set()
+
+    goods = []
+    if ms is not None:
+        goods.append("min=%.1f" % ms)
+    if samples:
+        goods.append("замеры=%s" % samples)
+    if tcp_ms is not None:
+        goods.append("tcp=%.1f" % tcp_ms)
+
+    good = (err is None and ms is not None and ms < 80
+            and len(samples) >= 2 and max(samples) > 200
+            and tcp_err is None and tcp_ms is not None and tcp_ms < 80)
+    return good, ", ".join(goods)
+
 
 
 TOTAL_MARK = "TOTAL"

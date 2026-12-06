@@ -42,7 +42,7 @@ jobs:
       - name: Build HaswellProxy.exe
         shell: cmd
         run: |
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name HaswellProxy --icon src\icon.ico --add-data src\haswell_engine.py;. --add-data src\dns_servers.py;. --add-data src\amnezia_finder.py;. --add-data src\relay_proxy.py;. --add-data src\geoip.py;. --add-data src\share_card.py;. --add-data src\portforward.py;. --add-data src\amnezia_lookup.py;. --add-data src\groups.json;. --add-data src\icon.png;. src\gui\haswell_gui.py
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name HaswellProxy --icon src\icon.ico --add-data src\haswell_engine.py;. --add-data src\dns_servers.py;. --add-data src\amnezia_finder.py;. --add-data src\relay_proxy.py;. --add-data src\geoip.py;. --add-data src\share_card.py;. --add-data src\portforward.py;. --add-data src\amnezia_lookup.py;. --add-data src\groups.json;. --add-data src\icon.png;. --add-data VERSION;. src\gui\haswell_gui.py
           move /y dist\HaswellProxy.exe HaswellProxy.exe
 
       # Упаковка на Python: PowerShell 5.1 ломает кириллические имена файлов.
