@@ -91,14 +91,14 @@
 | `share_card.py` | Сообщение «параметры для телефона», ссылка tg://socks |
 | `portforward.py` | Авто-проброс портов через UPnP + инструкция |
 | `geoip.py` | Определение страны по IP |
-| `e2e_test.py` | 19 автотестов ядра |
+| `e2e_test.py` | 20 автотестов ядра |
 | `icon.ico`, `icon.png` | Иконка |
 
 ---
 
 ## Проверено
 
-- Ядро: **19/19** автотестов (фрагментация TLS, failover, PAC, негативный кэш,
+- Ядро: **20/20** автотестов (фрагментация TLS, failover, PAC, негативный кэш,
   запрет прямого выхода без Amnezia, цепочка relay → Amnezia-SOCKS, share-сообщение).
 - DNS: **19 из 21** сервера отвечают, полный прогон за **3.5 с**.
 - Общий прокси: SOCKS5 и HTTP CONNECT реально проводят TLS-трафик (проверено до gstatic).
@@ -120,13 +120,29 @@
 
 ## Сборка на GitHub (автоматически)
 
-В репозитории настроен workflow `.github/workflows/build.yml`:
-при публикации релиза GitHub сам собирает `HaswellProxy.exe` на Windows-сервере
-и прикрепляет его к релизу. Локально ничего собирать не нужно.
+Workflow `.github/workflows/build.yml` собирает **готовый архив после каждого изменения** —
+на любой пуш, публикацию релиза и по кнопке. Локально собирать ничего не нужно.
 
 ```
-Releases → Draft a new release → Tag v4.2.1 → Publish
-   → через 2-3 минуты exe появится в Assets
+git push
+   → GitHub Actions: build-exe
+   → 2-3 минуты: готов HaswellProxy.zip
+     (внутри: HaswellProxy.exe, START.bat, README.md, КАК-ЗАПУСТИТЬ.txt, BUILD.txt)
 ```
 
-Запустить сборку вручную: вкладка Actions → build-exe → Run workflow.
+**Как забрать готовую программу (без Python и без сборки):**
+
+- **main** — [Releases → latest build](https://github.com/Max-Haswell/HaswellProxy/releases/tag/latest):
+  `HaswellProxy.zip` обновляется при каждом пуше, вход в GitHub не нужен.
+- **рабочая ветка** — тег `latest-<ветка>` в Releases
+  (например `latest-arena-c6fd746a-haswellproxy`).
+- **конкретная сборка** — Actions → `build-exe` → нужный запуск → Artifacts →
+  `HaswellProxy-build-<номер>` (нужен вход в GitHub, хранится 90 дней).
+
+Скачать zip → распаковать в любую папку → запустить `HaswellProxy.exe`.
+В `BUILD.txt` внутри архива видно, из какого коммита и когда он собран.
+
+**Релиз с версией:** Releases → Draft a new release → тег `v4.2.1` → Publish.
+Собранный `HaswellProxy.zip` автоматически прикрепится к релизу в Assets.
+
+Запустить сборку вручную: Actions → build-exe → Run workflow.

@@ -1,6 +1,10 @@
 name: build-exe
 
+# Сборка готового архива при каждом изменении (в любой ветке),
+# плюс при публикации релиза и вручную.
 on:
+  push:
+    branches: ["**"]
   release:
     types: [published]
   workflow_dispatch:
@@ -32,14 +36,61 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name HaswellProxy --icon src\icon.ico --add-data src\haswell_engine.py;. --add-data src\dns_servers.py;. --add-data src\amnezia_finder.py;. --add-data src\relay_proxy.py;. --add-data src\geoip.py;. --add-data src\share_card.py;. --add-data src\portforward.py;. --add-data src\amnezia_lookup.py;. --add-data src\groups.json;. --add-data src\icon.png;. src\gui\haswell_gui.py
           move /y dist\HaswellProxy.exe HaswellProxy.exe
 
+      - name: Write build info
+        shell: powershell
+        run: |
+          $info = @(
+            "HaswellProxy - сборка $(Get-Date -Format 'yyyy-MM-dd HH:mm') UTC",
+            "коммит:  ${{ github.sha }}",
+            "ветка:   ${{ github.ref_name }}",
+            "сборка:  #${{ github.run_number }}",
+            "",
+            "Запуск: двойной клик по HaswellProxy.exe",
+            "Python и установка не нужны - программа самодостаточна."
+          )
+          Set-Content -Path BUILD.txt -Value $info -Encoding UTF8
+
+      - name: Pack release archive
+        shell: powershell
+        run: |
+          Compress-Archive -Path HaswellProxy.exe, START.bat, README.md, "КАК-ЗАПУСТИТЬ.txt", BUILD.txt -DestinationPath HaswellProxy.zip -Force
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HaswellProxy
-          path: HaswellProxy.exe
+          name: HaswellProxy-build-${{ github.run_number }}
+          path: HaswellProxy.zip
+          if-no-files-found: error
+
+      # Обновляем предрелиз, чтобы архив скачивался без входа в GitHub:
+      # main -> тег latest, любая другая ветка -> тег latest-<ветка>.
+      - name: Compute rolling tag
+        id: tag
+        if: github.event_name == 'push'
+        shell: powershell
+        run: |
+          $ref = "${{ github.ref_name }}"
+          $tag = if ($ref -eq 'main') { 'latest' } else { 'latest-' + ($ref -replace '[^A-Za-z0-9._-]', '-') }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish rolling build
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: latest build (${{ github.ref_name }})
+          prerelease: true
+          make_latest: false
+          body: |
+            Автосборка из ветки `${{ github.ref_name }}`, коммит ${{ github.sha }},
+            сборка #${{ github.run_number }}.
+
+            Скачайте **HaswellProxy.zip**, распакуйте в любую папку
+            и запустите **HaswellProxy.exe**.
+          files: HaswellProxy.zip
 
       - name: Attach to release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: HaswellProxy.exe
+          files: HaswellProxy.zip
