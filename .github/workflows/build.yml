@@ -133,18 +133,31 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - name: Install NDK
+      # На образах GitHub Android SDK уже стоит: setup-android@v3 падает
+      # (в новых cmdline-tools нет пакета 'tools'), поэтому обходимся без него.
+      - name: Android SDK и NDK
         run: |
-          yes | sdkmanager --install "ndk;26.1.10909125" > /dev/null
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          if [ -z "$ANDROID_HOME" ]; then
+            echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> "$GITHUB_ENV"
+            export ANDROID_HOME=/usr/local/lib/android/sdk
+          fi
+          SDKM="$(command -v sdkmanager || true)"
+          if [ -z "$SDKM" ]; then
+            SDKM="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)"
+          fi
+          echo "sdkmanager: $SDKM"
+          NDK_DIR="$ANDROID_HOME/ndk/26.1.10909125"
+          if [ ! -d "$NDK_DIR" ]; then
+            yes | "$SDKM" --install "ndk;26.1.10909125" > /dev/null
+          fi
+          ls "$ANDROID_HOME/ndk"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
 
       - name: Fetch hev-socks5-tunnel
         run: git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
