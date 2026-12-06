@@ -569,6 +569,13 @@ async def main(total=0):
     ok("16. ручной ввод сервера Amnezia: 5 форматов разобраны, 4 мусора отклонены",
        bad_ok and rejected == 4, "отклонено %d/4" % rejected)
 
+    # ---- 17b. внешний IP не хардкодится, сообщение работает и без него ----
+    msg_no_pub = share.message("", 10808, 10809, lan_ip="192.168.1.10")
+    ok("17b. параметры для телефона: без внешнего IP — по домашнему адресу, без хардкода",
+       share.PUBLIC_IP_DEFAULT == "" and "192.168.1.10" in msg_no_pub
+       and "10808" in msg_no_pub and "Every Proxy" in msg_no_pub,
+       "PUBLIC_IP_DEFAULT=%r" % share.PUBLIC_IP_DEFAULT)
+
     # ---- 17. замер DNS: холодный ответ отбрасывается, минимум честный ----
     dns_ok, dns_extra = _test_dns_measure()
     ok("17. замер DNS: минимум из 3 запросов, «холодная» рекурсия не в счёт",

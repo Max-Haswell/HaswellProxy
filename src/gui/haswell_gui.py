@@ -1352,9 +1352,11 @@ class App(tk.Tk):
         info.pack(fill="x", pady=(2, 8))
 
         self.lan_ip = RELAY.get_lan_ip() if RELAY else "127.0.0.1"
-        share_cfg = self.cfg.setdefault("share", {})
-        if not share_cfg.get("public_ip"):
-            share_cfg["public_ip"] = (SHARE.PUBLIC_IP_DEFAULT if SHARE else "82.162.60.67")
+        # Внешний IP больше не хардкодим: определяем сами в фоне.
+        self.cfg.setdefault("share", {})
+        self.detected_ip = str(self.cfg["share"].get("detected_ip") or "")
+        self.detected_country = str(self.cfg["share"].get("detected_country") or "")
+        self._ip_detecting = False
         self.relay_socks_port = int((self.cfg.get("relay") or {}).get("socks_port", 10808))
         self.relay_http_port = int((self.cfg.get("relay") or {}).get("http_port", 10809))
         self._relay_thread = None
@@ -1373,10 +1375,21 @@ class App(tk.Tk):
         row(0, "IP в домашней сети:", self.lan_ip, C.acc)
         row(1, "Telegram → SOCKS5:", "%s : %d" % (self.lan_ip, self.relay_socks_port), C.acc2)
         row(2, "WhatsApp → HTTP:", "%s : %d" % (self.lan_ip, self.relay_http_port), C.acc3)
-        pub = str((self.cfg.get("relay") or {}).get("public_ip") or
-                  (self.cfg.get("share") or {}).get("public_ip") or
-                  (SHARE.PUBLIC_IP_DEFAULT if SHARE else ""))
-        row(3, "Внешний IP:", pub + "  (для телефона вне дома)", C.tx1)
+
+        pubrow = tk.Frame(grid, bg=C.bg2)
+        pubrow.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        tk.Label(pubrow, text="Внешний IP:", bg=C.bg2, fg=C.tx0, anchor="w",
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.lbl_public_ip = tk.Label(
+            pubrow, text=(self.detected_ip or "определяю…"), bg=C.bg2,
+            fg=(C.acc if self.detected_ip else C.tx2), anchor="w",
+            font=("Consolas", 11))
+        self.lbl_public_ip.pack(side="left", padx=(12, 8))
+        self.btn_detect_ip = ttk.Button(pubrow, text="Определить", style="Small.TButton",
+                                        command=lambda: self._detect_public_ip(force=True))
+        self.btn_detect_ip.pack(side="left")
+        tk.Label(pubrow, text="(нужен только для телефона вне дома)", bg=C.bg2,
+                 fg=C.tx2, font=("Segoe UI", 8)).pack(side="left", padx=(10, 0))
 
         btnrow = tk.Frame(info.body, bg=C.bg2)
         btnrow.pack(fill="x", pady=(14, 0))
@@ -1388,6 +1401,8 @@ class App(tk.Tk):
                    command=self._share_dialog).pack(side="left", padx=8)
         ttk.Button(btnrow, text="Открыть порты на роутере",
                    command=self._open_ports_dialog).pack(side="left", padx=0)
+        ttk.Button(btnrow, text="Скопировать инструкцию",
+                   command=self._copy_relay_instructions).pack(side="left", padx=8)
 
         self.lbl_relay_status = tk.Label(info.body, text="Прокси не запущен.",
                                          bg=C.bg2, fg=C.tx2, font=("Segoe UI", 9),
@@ -1412,41 +1427,160 @@ class App(tk.Tk):
         how = Card(body, "Пошаговая инструкция",
                    "телефон должен быть в той же Wi-Fi сети, что и этот компьютер.")
         how.pack(fill="both", expand=True, pady=(8, 4))
-        txt = tk.Text(how.body, height=13, bg=C.bg0, fg=C.tx1, bd=0,
-                      highlightthickness=1, highlightbackground=C.line,
-                      font=("Segoe UI", 9), wrap="word", padx=12, pady=10)
-        txt.pack(fill="both", expand=True)
-        txt.insert("end", self._relay_instructions())
-        txt.configure(state="disabled")
+        self.txt_relay_how = tk.Text(how.body, height=16, bg=C.bg0, fg=C.tx1, bd=0,
+                                     highlightthickness=1, highlightbackground=C.line,
+                                     font=("Segoe UI", 9), wrap="word", padx=12, pady=10)
+        self.txt_relay_how.pack(fill="both", expand=True)
+        self._relay_refresh_how()
+
+        # внешний IP определяем сразу при открытии программы — без кнопок
+        self.after(400, lambda: self._detect_public_ip())
 
     def _relay_instructions(self):
+        """Пошаговая инструкция с реальными данными этого прокси-сервера."""
         ip = self.lan_ip
+        socks, http = self.relay_socks_port, self.relay_http_port
+        pub = self._public_ip()
+
+        tg_lan = SHARE.tg_link(ip, socks) if SHARE else "tg://socks"
+        tg_pub = SHARE.tg_link(pub, socks) if (SHARE and pub) else ""
+
         lines = [
-            "Telegram на телефоне — самый простой вариант:",
-            "  1. Нажмите «Запустить общий прокси».",
-            "  2. В Telegram: Настройки → Данные и память → Прокси → Добавить прокси.",
-            "  3. Тип SOCKS5, сервер: %s, порт: %d." % (ip, self.relay_socks_port),
-            "  4. Готово: трафик Telegram идёт через этот компьютер.",
+            "ШАГ 1. Запустить прокси",
+            "  Нажмите «▶ Запустить общий прокси». Внизу должно стать «Прокси запущен».",
+            "  Без живого сервера Amnezia с SOCKS-портом прокси не стартует — так и задумано:",
+            "  трафик телефона никогда не пойдёт напрямую через домашний интернет.",
             "",
-            "WhatsApp — через системный прокси телефона:",
-            "  внутри WhatsApp своей настройки прокси нет. Поставьте приложение-обёртку",
-            "  (например, Every Proxy из F-Droid), укажите HTTP-прокси",
-            "  %s : %d и включите глобальный прокси." % (ip, self.relay_http_port),
+            "ШАГ 2. Telegram (SOCKS5)",
+            "  Дома (телефон в той же Wi-Fi):",
+            "     Тип: SOCKS5      Сервер: %s      Порт: %d" % (ip, socks),
+            "  Настройки → Данные и память → Прокси → Добавить прокси → SOCKS5.",
+            "  Или откройте с телефона готовую ссылку:",
+            "     %s" % tg_lan,
             "",
-            "Что происходит с трафиком:",
-            "  • терминируется на HaswellProxy;",
-            "  • далее — только сервер Amnezia. Прямого выхода нет:",
-            "    если живого сервера Amnezia нет, прокси просто не запустится.",
+            "ШАГ 3. WhatsApp (HTTP-прокси)",
+            "  В самом WhatsApp настройки прокси нет. Нужна обёртка:",
+            "     Every Proxy (F-Droid), Postern, NetGuard (premium) — или системный",
+            "     прокси Android: Wi-Fi → нужная сеть → «Изменить» → Прокси → Вручную.",
+            "  Данные нашего прокси:",
+            "     Тип: HTTP / HTTPS (CONNECT)",
+            "     Дома:     %s : %d" % (ip, http),
             "",
-            "Чтобы пустить трафик через Amnezia, у сервера должен быть SOCKS-порт:",
-            "  поднимите на том же VPS socks5 (или ssh -D локально) и укажите порт",
-            "  в конфиге сервера на вкладке Amnezia (поле socks_port).",
+            "ШАГ 4. Проверить",
+            "  Откройте в браузере телефона https://2ip.ru — там должен быть IP сервера",
+            "  Amnezia, а не ваш домашний.",
             "",
-            "Телефон вне дома: нужен внешний IP %s и проброс портов" % self._public_ip(),
-            "  на роутере — кнопка «Открыть порты на роутере» делает это сама, если",
-            "  роутер поддерживает UPnP, иначе покажет точную инструкцию.",
+            "Как идёт трафик",
+            "  телефон → этот компьютер (HaswellProxy) → сервер Amnezia → интернет.",
+            "  Прямого выхода нет: все соединения телефона уходят только в Amnezia.",
+        ]
+
+        if pub:
+            lines += [
+                "",
+                "Телефон вне дома (через интернет)",
+                "  Внешний IP определён: %s" % pub,
+                "  Telegram: SOCKS5  %s : %d" % (pub, socks),
+                "     %s" % tg_pub,
+                "  WhatsApp: HTTP    %s : %d" % (pub, http),
+                "  Нужен проброс TCP %d и %d на роутере — кнопка «Открыть порты"
+                % (socks, http),
+                "  на роутере» делает это через UPnP сама.",
+            ]
+        else:
+            lines += [
+                "",
+                "Телефон вне дома (через интернет)",
+                "  Внешний IP пока не определён — нажмите «Определить» выше.",
+                "  После этого здесь появятся адреса и ссылка для подключения извне,",
+                "  плюс нужен проброс TCP %d и %d на роутере." % (socks, http),
+            ]
+
+        lines += [
+            "",
+            "Безопасность",
+            "  Если пробрасываете порты наружу — задайте логин и пароль SOCKS5",
+            "  в настройках общего прокси, иначе им сможет воспользоваться кто угодно.",
         ]
         return "\n".join(lines)
+
+    def _relay_refresh_how(self):
+        """Перерисовывает текст инструкции (после смены IP или портов)."""
+        widget = getattr(self, "txt_relay_how", None)
+        if widget is None:
+            return
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", self._relay_instructions())
+        widget.configure(state="disabled")
+
+    def _copy_relay_instructions(self):
+        text = self._relay_instructions()
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.log("Инструкция для телефона скопирована в буфер обмена")
+        messagebox.showinfo("HaswellProxy",
+                            "Инструкция скопирована.\n\nОтправьте её себе в Telegram "
+                            "и откройте на телефоне — все адреса и порты уже внутри.")
+
+    # ---------------- внешний IP: определяется сам ----------------
+    def _detect_public_ip(self, force=False):
+        """Узнаёт внешний IP в фоне и обновляет подписи. force=True — перезапросить."""
+        if getattr(self, "_ip_detecting", False):
+            return
+        if not force and self.detected_ip:
+            return
+        self._ip_detecting = True
+        try:
+            self.lbl_public_ip.configure(text="определяю…", fg=C.tx2)
+            self.btn_detect_ip.configure(state="disabled")
+        except Exception:
+            pass
+
+        def worker():
+            info = None
+            try:
+                info = DNSMOD.get_my_ip(timeout=5.0)
+            except Exception:
+                info = None
+            self.ui(lambda: self._apply_public_ip(info))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_public_ip(self, info):
+        self._ip_detecting = False
+        try:
+            self.btn_detect_ip.configure(state="normal")
+        except Exception:
+            pass
+
+        if info and info.get("ip"):
+            self.detected_ip = str(info["ip"])
+            self.detected_country = str(info.get("country") or "")
+            city = str(info.get("city") or "")
+            label = self.detected_ip
+            extra = ", ".join(x for x in (self.detected_country, city) if x)
+            if extra:
+                label += "  (%s)" % extra
+            try:
+                self.lbl_public_ip.configure(text=label, fg=C.acc)
+            except Exception:
+                pass
+
+            share = self.cfg.setdefault("share", {})
+            share["detected_ip"] = self.detected_ip
+            share["detected_country"] = self.detected_country
+            self._save_cfg()
+            self.log("Внешний IP определён автоматически: %s" % self.detected_ip)
+        else:
+            try:
+                self.lbl_public_ip.configure(
+                    text="не удалось определить (нет интернета?)", fg=C.tx2)
+            except Exception:
+                pass
+            self.log("Внешний IP определить не удалось — нажмите «Определить»")
+
+        self._relay_refresh_how()
 
     def _relay_amnezia_ready(self):
         """Проверка ДО запуска: есть ли живой сервер Amnezia с SOCKS-портом."""
@@ -1576,10 +1710,14 @@ class App(tk.Tk):
 
     # ---------- внешний IP + share-сообщение ----------
     def _public_ip(self):
+        """Внешний IP: ручной из настроек, иначе определённый автоматически."""
         relay = self.cfg.get("relay") or {}
         share = self.cfg.get("share") or {}
-        return str(relay.get("public_ip") or share.get("public_ip")
-                   or (SHARE.PUBLIC_IP_DEFAULT if SHARE else "82.162.60.67"))
+        manual = str(relay.get("public_ip") or share.get("public_ip") or "")
+        if manual:
+            return manual
+        return str(getattr(self, "detected_ip", "") or
+                   share.get("detected_ip") or "")
 
     def _share_dialog(self):
         """Окно «Параметры для быстрого подключения»."""
@@ -1607,8 +1745,8 @@ class App(tk.Tk):
         var_ip = tk.StringVar(value=self._public_ip())
         ent = ttk.Entry(iprow, textvariable=var_ip, width=20, font=("Consolas", 11))
         ent.pack(side="left", padx=8)
-        tk.Label(iprow, text="(у вас статический — менять не нужно)", bg=C.bg0,
-                 fg=C.tx2, font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(iprow, text="(определяется автоматически; можно вписать вручную)",
+                 bg=C.bg0, fg=C.tx2, font=("Segoe UI", 8)).pack(side="left")
 
         box = tk.Text(win, bg=C.bg1, fg=C.tx1, bd=0, highlightthickness=1,
                       highlightbackground=C.line, font=("Consolas", 9),
@@ -1617,8 +1755,8 @@ class App(tk.Tk):
 
         def regenerate(*_):
             txt = SHARE.message(var_ip.get().strip(), self.relay_socks_port,
-                                self.relay_http_port,
-                                lan_ip=self.lan_ip)
+                                self.relay_http_port, lan_ip=self.lan_ip,
+                                country=getattr(self, "detected_country", ""))
             box.configure(state="normal")
             box.delete("1.0", "end")
             box.insert("1.0", txt)
@@ -1636,6 +1774,8 @@ class App(tk.Tk):
 
         def copy_link():
             link = SHARE.tg_link(var_ip.get().strip(), self.relay_socks_port)
+            if not var_ip.get().strip():
+                link = SHARE.tg_link(self.lan_ip, self.relay_socks_port)
             self.clipboard_clear()
             self.clipboard_append(link)
             self.log("Ссылка Telegram скопирована: %s" % link)
