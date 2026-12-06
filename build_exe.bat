@@ -1,7 +1,7 @@
 @echo off
 setlocal
 title HaswellProxy - build exe
-cd /d "%~dp0.."
+cd /d "%~dp0"
 
 echo.
 echo  =====================================================

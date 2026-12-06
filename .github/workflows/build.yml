@@ -1,0 +1,45 @@
+name: build-exe
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyInstaller
+        shell: cmd
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+
+      - name: Build HaswellProxy.exe
+        shell: cmd
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name HaswellProxy --icon src\icon.ico --add-data src\haswell_engine.py;. --add-data src\dns_servers.py;. --add-data src\amnezia_finder.py;. --add-data src\relay_proxy.py;. --add-data src\geoip.py;. --add-data src\share_card.py;. --add-data src\portforward.py;. --add-data src\amnezia_lookup.py;. --add-data src\groups.json;. --add-data src\icon.png;. src\gui\haswell_gui.py
+          move /y dist\HaswellProxy.exe HaswellProxy.exe
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HaswellProxy
+          path: HaswellProxy.exe
+
+      - name: Attach to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: HaswellProxy.exe

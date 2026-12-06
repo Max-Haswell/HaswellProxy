@@ -1,0 +1,23 @@
+# Сборка
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+
+# Локальные настройки и логи
+haswellproxy.json
+proxyhop.json
+*.log
+
+# Бинарник не коммитим (кладём в Releases)
+HaswellProxy.exe
+
+# Виртуальные окружения и редакторы
+.venv/
+venv/
+.idea/
+.vscode/
+
+# Архивы исходников (раздаются через Releases, а не коммитом)
+*.zip
