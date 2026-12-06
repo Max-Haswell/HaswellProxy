@@ -298,6 +298,291 @@ async def pipe(a_r, a_w, b_r, b_w):
 # SOCKS5-вход (для Telegram и системных настроек)
 # ============================================================================
 
+# ============================================================================
+# UDP ASSOCIATE: DNS, QUIC и прочий UDP через тот же туннель
+# ============================================================================
+
+CMD_UDP_ASSOCIATE = 0x03
+
+# Куда можно сходить DNS-запросом по TCP, если выход не умеет UDP.
+# Телефон шлёт DNS по UDP, а мы переспрашиваем сервер по TCP — так работает всегда.
+DNS_FALLBACK_PORTS = {53}
+
+
+def _socks_addr(host, port):
+    """Адрес в формате SOCKS5 (ATYP + адрес + порт)."""
+    try:
+        ip = ipaddress.ip_address(str(host))
+        if ip.version == 4:
+            return b"\x01" + ip.packed + int(port).to_bytes(2, "big")
+        return b"\x04" + ip.packed + int(port).to_bytes(2, "big")
+    except ValueError:
+        hb = str(host).encode("idna")
+        return b"\x03" + bytes([len(hb)]) + hb + int(port).to_bytes(2, "big")
+
+
+def parse_udp_datagram(data):
+    """Датаграмма SOCKS5: RSV(2) FRAG(1) ATYP(1) АДРЕС ПОРТ ДАННЫЕ."""
+    if len(data) < 4:
+        return None
+    frag, atyp = data[2], data[3]
+    i = 4
+    if atyp == 0x01:
+        if len(data) < 10:
+            return None
+        host, i = socket.inet_ntoa(data[4:8]), 8
+    elif atyp == 0x04:
+        if len(data) < 22:
+            return None
+        host, i = socket.inet_ntop(socket.AF_INET6, data[4:20]), 20
+    elif atyp == 0x03:
+        if len(data) < 5:
+            return None
+        ln = data[4]
+        if len(data) < 7 + ln:
+            return None
+        host, i = data[5:5 + ln].decode("utf-8", "replace"), 5 + ln
+    else:
+        return None
+    port = int.from_bytes(data[i:i + 2], "big")
+    return host, port, frag, data[i + 2:]
+
+
+def build_udp_datagram(host, port, payload):
+    return b"\x00\x00\x00" + _socks_addr(host, port) + payload
+
+
+async def read_socks_addr(reader, atyp, timeout=10):
+    if atyp == 0x01:
+        host = socket.inet_ntoa(await asyncio.wait_for(reader.readexactly(4), timeout))
+    elif atyp == 0x04:
+        raw = await asyncio.wait_for(reader.readexactly(16), timeout)
+        host = socket.inet_ntop(socket.AF_INET6, raw)
+    elif atyp == 0x03:
+        ln = (await asyncio.wait_for(reader.readexactly(1), timeout))[0]
+        host = (await asyncio.wait_for(reader.readexactly(ln), timeout)).decode("utf-8", "replace")
+    else:
+        raise ConnectionError("SOCKS5: неизвестный тип адреса")
+    port = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), timeout), "big")
+    return host, port
+
+
+async def socks5_greeting(reader, writer, up, timeout=10):
+    """Приветствие и логин/пароль (если заданы) — общая часть для TCP и UDP."""
+    methods = b"\x00\x02" if up.username else b"\x00"
+    writer.write(b"\x05" + bytes([len(methods)]) + methods)
+    await writer.drain()
+    rep = await asyncio.wait_for(reader.readexactly(2), timeout)
+    if rep[1] == 0xFF:
+        raise ConnectionError("SOCKS5: методы отклонены")
+    if rep[1] == 0x02:
+        u, p = up.username.encode(), up.password.encode()
+        writer.write(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+        await writer.drain()
+        a = await asyncio.wait_for(reader.readexactly(2), timeout)
+        if a[1] != 0:
+            raise ConnectionError("SOCKS5: неверный логин/пароль")
+
+
+class UdpUpstream:
+    """Одна UDP-сессия с выходом (сервером Amnezia) через SOCKS5 UDP ASSOCIATE."""
+
+    def __init__(self, up, reader, writer, sock, on_data):
+        self.up = up
+        self.reader = reader
+        self.writer = writer
+        self.sock = sock
+        self.on_data = on_data
+        self.task = asyncio.ensure_future(self._recv_loop())
+        self.sent = 0
+        self.recv = 0
+
+    @classmethod
+    async def open(cls, up, on_data, timeout=6.0):
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(up.host, up.port), timeout)
+        try:
+            await socks5_greeting(reader, writer, up, timeout)
+            writer.write(b"\x05\x03\x00" + _socks_addr("0.0.0.0", 0))
+            await writer.drain()
+            rep = await asyncio.wait_for(reader.readexactly(4), timeout)
+            if rep[1] != 0:
+                raise ConnectionError("UDP ASSOCIATE отклонён (%d)" % rep[1])
+            bnd_host, bnd_port = await read_socks_addr(reader, rep[3], timeout)
+        except Exception:
+            try:
+                writer.close()
+            except Exception:
+                pass
+            raise
+        if bnd_host in ("0.0.0.0", "::"):
+            bnd_host = up.host
+        loop = asyncio.get_event_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setblocking(False)
+        try:
+            sock.connect((bnd_host, bnd_port))
+        except Exception:
+            sock.close()
+            writer.close()
+            raise
+        return cls(up, reader, writer, sock, on_data)
+
+    async def send(self, host, port, payload):
+        loop = asyncio.get_event_loop()
+        await loop.sock_sendall(self.sock, build_udp_datagram(host, port, payload))
+        self.sent += 1
+
+    async def _recv_loop(self):
+        loop = asyncio.get_event_loop()
+        while True:
+            try:
+                data = await loop.sock_recv(self.sock, 65535)
+            except Exception:
+                return
+            parsed = parse_udp_datagram(data)
+            if not parsed:
+                continue
+            host, port, frag, payload = parsed
+            if frag:
+                continue
+            self.recv += 1
+            try:
+                self.on_data(host, port, payload)
+            except Exception:
+                pass
+
+    async def close(self):
+        try:
+            self.task.cancel()
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+        try:
+            self.writer.close()
+        except Exception:
+            pass
+
+
+class UdpAssociation:
+    """
+    UDP ASSOCIATE от телефона: держим UDP-порт на этом компьютере,
+    разбираем датаграммы SOCKS5 и передаём их на выход Amnezia.
+    Если выход UDP не умеет — DNS уходит по TCP (он поддерживается везде).
+    """
+
+    def __init__(self, server, phone_ip):
+        self.server = server
+        self.phone_ip = phone_ip
+        self.phone_addr = None
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("0.0.0.0", 0))
+        self.sock.setblocking(False)
+        self.port = self.sock.getsockname()[1]
+        self.up = None
+        self.up_failed = False
+        self.packets = 0
+        self.task = None
+        self.closed = False
+
+    def start(self):
+        self.task = asyncio.ensure_future(self._from_phone())
+
+    async def _from_phone(self):
+        loop = asyncio.get_event_loop()
+        while not self.closed:
+            try:
+                data, addr = await loop.sock_recvfrom(self.sock, 65535)
+            except Exception:
+                return
+            if addr[0] != self.phone_ip:
+                continue
+            if self.phone_addr is None:
+                self.phone_addr = addr
+                self.server.log("Relay UDP: телефон %s слушает порт %d" % (addr[0], self.port))
+            parsed = parse_udp_datagram(data)
+            if not parsed:
+                continue
+            host, port, frag, payload = parsed
+            if frag or not host:
+                continue
+            self.packets += 1
+            await self._dispatch(host, port, payload)
+
+    async def _ensure_up(self):
+        if self.up is not None:
+            return self.up
+        if self.up_failed:
+            return None
+        for up in sorted(self.server.ups, key=lambda u: u.score()):
+            try:
+                self.up = await UdpUpstream.open(up, self._to_phone)
+                self.server.log("Relay UDP: выход %s" % up.label)
+                return self.up
+            except Exception as e:
+                self.server.log("Relay UDP: %s не умеет UDP (%s)" % (up.label, str(e)[:50]))
+                up.note_fail(e)
+        self.up_failed = True
+        self.server.log("Relay UDP: ни один выход не умеет UDP, DNS пойдёт по TCP")
+        return None
+
+    def _to_phone(self, host, port, payload):
+        if self.phone_addr is None:
+            return
+        if len(payload) > 1500:
+            payload = payload[:1500]
+        try:
+            self.sock.sendto(build_udp_datagram(host, port, payload), self.phone_addr)
+        except Exception:
+            pass
+
+    async def _dispatch(self, host, port, payload):
+        up = await self._ensure_up()
+        if up is not None:
+            try:
+                await up.send(host, port, payload)
+                return
+            except Exception as e:
+                self.server.log("Relay UDP: отправка не удалась (%s)" % str(e)[:50])
+        if port in DNS_FALLBACK_PORTS:
+            asyncio.ensure_future(self._dns_over_tcp(host, port, payload))
+        # остальной UDP без выхода просто теряется: приложения вернутся на TCP
+
+    async def _dns_over_tcp(self, host, port, payload):
+        try:
+            up, r, w = await asyncio.wait_for(
+                pick_and_connect(self.server.ups, host, port), 8)
+            try:
+                w.write(len(payload).to_bytes(2, "big") + payload)
+                await w.drain()
+                ln = int.from_bytes(await asyncio.wait_for(r.readexactly(2), 6), "big")
+                resp = await asyncio.wait_for(r.readexactly(ln), 6)
+            finally:
+                try:
+                    w.close()
+                except Exception:
+                    pass
+            self._to_phone(host, port, resp)
+        except Exception as e:
+            self.server.log("Relay DNS через TCP: %s" % str(e)[:60])
+
+    async def close(self):
+        self.closed = True
+        if self.task:
+            self.task.cancel()
+            self.task = None
+        if self.up:
+            await self.up.close()
+            self.up = None
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
 class RelayServer:
     def __init__(self, cfg, log_fn=None):
         self.cfg = cfg
@@ -329,6 +614,15 @@ class RelayServer:
             await writer.drain()
 
             head = await asyncio.wait_for(reader.readexactly(4), 10)
+            cmd = head[1]
+            if cmd == CMD_UDP_ASSOCIATE:
+                await self._udp_associate(reader, writer, peer)
+                return
+            if cmd != 0x01:
+                writer.write(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+                await writer.drain()
+                writer.close()
+                return
             atyp = head[3]
             if atyp == 1:
                 host = socket.inet_ntoa(await asyncio.wait_for(reader.readexactly(4), 10))
@@ -348,6 +642,38 @@ class RelayServer:
             await pipe(ur, uw, reader, writer)
         except Exception as e:
             self.log("Relay SOCKS5: соединение с %s закрыто (%s)" % (peer[0], str(e)[:60]))
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _udp_associate(self, reader, writer, peer):
+        """UDP ASSOCIATE: телефон шлёт датаграммы на выданный порт этого компьютера."""
+        assoc = None
+        try:
+            assoc = UdpAssociation(self, peer[0])
+            assoc.start()
+            bind = self.relay.get("bind", "0.0.0.0")
+            ip = bind if bind not in ("0.0.0.0", "::") else get_lan_ip()
+            writer.write(b"\x05\x00\x00\x01" + socket.inet_aton(ip)
+                         + int(assoc.port).to_bytes(2, "big"))
+            await writer.drain()
+            self.conn_count += 1
+            self.log("Relay UDP: ассоциация для %s, порт %d" % (peer[0], assoc.port))
+            while True:
+                data = await reader.read(1024)
+                if not data:
+                    break
+        except Exception as e:
+            self.log("Relay UDP: ассоциация закрыта (%s)" % str(e)[:60])
+            try:
+                writer.write(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
+                await writer.drain()
+            except Exception:
+                pass
+        finally:
+            if assoc is not None:
+                await assoc.close()
             try:
                 writer.close()
             except Exception:

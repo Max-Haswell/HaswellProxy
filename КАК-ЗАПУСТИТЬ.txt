@@ -1,4 +1,4 @@
-HaswellProxy 4.2.4 — как запустить
+HaswellProxy 4.2.9 — как запустить
 ==================================
 
 1. Просто запустить: двойной клик по HaswellProxy.exe
@@ -34,7 +34,9 @@ HaswellProxy 4.2.4 — как запустить
    README.md          — полное описание
    BUILD.txt          — из какого коммита и когда собрано
 
-   Исходники, тесты (23/23) и сборка exe из src/ —
+   HaswellProxy-Android.apk — клиент для телефона (см. README, раздел про APK)
+
+   Исходники, тесты (25/25) и сборка exe из src/ —
    в репозитории: https://github.com/Max-Haswell/HaswellProxy
 
 Общий прокси работает ТОЛЬКО через сервер Amnezia

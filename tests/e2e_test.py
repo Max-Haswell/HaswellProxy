@@ -593,6 +593,14 @@ async def main(total=0):
     ok("17. замер DNS: минимум из 3 запросов, «холодная» рекурсия не в счёт",
        dns_ok, dns_extra)
 
+    # ---- 19. UDP через общий прокси (UDP ASSOCIATE) ----
+    udp_ok, udp_extra = await _test_relay_udp()
+    ok("19. UDP через общий прокси: датаграмма ушла и вернулась", udp_ok, udp_extra)
+
+    # ---- 20. DNS по TCP, когда выход не умеет UDP ----
+    dnsf_ok, dnsf_extra = await _test_relay_dns_fallback()
+    ok("20. DNS по TCP, если выход не умеет UDP", dnsf_ok, dnsf_extra)
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:
@@ -708,6 +716,308 @@ def _test_dns_measure():
             and tcp_err is None and tcp_ms is not None and tcp_ms < 80)
     return good, ", ".join(goods)
 
+
+
+
+# ---------------------------------------------------------------- UDP в общем прокси
+
+def _load_relay():
+    import importlib.util as _ilu
+    spec2 = _ilu.spec_from_file_location("hp_relay", os.path.join(HERE, "relay_proxy.py"))
+    mod = _ilu.module_from_spec(spec2)
+    spec2.loader.exec_module(mod)
+    return mod
+
+
+class _FakeUpstream:
+    """Крошечный SOCKS5-сервер: CONNECT всегда, UDP ASSOCIATE — по флагу."""
+
+    def __init__(self, allow_udp=True):
+        import threading
+        self.allow_udp = allow_udp
+        self.stop = threading.Event()
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.udp.bind(("127.0.0.1", 0))
+        self.udp_port = self.udp.getsockname()[1]
+        self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.tcp.bind(("127.0.0.1", 0))
+        self.tcp.listen(16)
+        self.port = self.tcp.getsockname()[1]
+        for fn in (self._udp_loop, self._tcp_loop):
+            threading.Thread(target=fn, daemon=True).start()
+
+    def close(self):
+        self.stop.set()
+        for sk in (self.tcp, self.udp):
+            try:
+                sk.close()
+            except Exception:
+                pass
+
+    # UDP: пересылаем датаграммы по назначению и возвращаем ответ
+    def _udp_loop(self):
+        import threading
+        self.udp.settimeout(0.2)
+        while not self.stop.is_set():
+            try:
+                data, addr = self.udp.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            parsed = parse_udp_datagram(data)
+            if not parsed:
+                continue
+            host, port, _, payload = parsed
+
+            def relay_one(h=host, p=port, d=payload, back=addr):
+                try:
+                    s2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s2.settimeout(2)
+                    s2.sendto(d, (h, p))
+                    resp, _ = s2.recvfrom(65535)
+                    s2.close()
+                    self.udp.sendto(build_udp_datagram(h, p, resp), back)
+                except Exception:
+                    pass
+
+            threading.Thread(target=relay_one, daemon=True).start()
+
+    def _tcp_loop(self):
+        import threading
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.tcp.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._client, args=(conn,), daemon=True).start()
+
+    def _client(self, conn):
+        import threading
+        try:
+            conn.settimeout(6)
+            head = _recv_exact(conn, 2)
+            if len(head) < 2:
+                conn.close()
+                return
+            _recv_exact(conn, head[1])
+            conn.sendall(b"\x05\x00")
+            req = _recv_exact(conn, 4)
+            if len(req) < 4:
+                conn.close()
+                return
+            cmd, atyp = req[1], req[3]
+            if atyp == 1:
+                host = socket.inet_ntoa(_recv_exact(conn, 4))
+            elif atyp == 3:
+                ln = _recv_exact(conn, 1)[0]
+                host = _recv_exact(conn, ln).decode()
+            else:
+                host = socket.inet_ntop(socket.AF_INET6, _recv_exact(conn, 16))
+            port = int.from_bytes(_recv_exact(conn, 2), "big")
+
+            if cmd == 3 and self.allow_udp:
+                conn.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1")
+                             + self.udp_port.to_bytes(2, "big"))
+                while not self.stop.is_set():
+                    if not conn.recv(1024):
+                        break
+                conn.close()
+                return
+            if cmd != 1:
+                conn.sendall(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+                conn.close()
+                return
+            try:
+                target = socket.create_connection((host, port), 5)
+            except Exception:
+                conn.sendall(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+                conn.close()
+                return
+            conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+
+            def pump(src, dst):
+                try:
+                    while True:
+                        d = src.recv(65535)
+                        if not d:
+                            break
+                        dst.sendall(d)
+                except Exception:
+                    pass
+                finally:
+                    for x in (src, dst):
+                        try:
+                            x.close()
+                        except Exception:
+                            pass
+
+            threading.Thread(target=pump, args=(conn, target), daemon=True).start()
+            pump(target, conn)
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
+async def _socks_udp_associate(relay_port):
+    r, w = await asyncio.open_connection("127.0.0.1", relay_port)
+    w.write(b"\x05\x01\x00")
+    await w.drain()
+    if await r.readexactly(2) != b"\x05\x00":
+        raise RuntimeError("приветствие отвергнуто")
+    w.write(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+    await w.drain()
+    rep = await r.readexactly(4)
+    if rep[1] != 0:
+        raise RuntimeError("UDP ASSOCIATE отклонён (%d)" % rep[1])
+    host, port = await read_socks_addr(r, rep[3], 5)
+    return r, w, host, port
+
+
+async def _test_relay_udp():
+    global parse_udp_datagram, build_udp_datagram, read_socks_addr
+    rel = _load_relay()
+    parse_udp_datagram = rel.parse_udp_datagram
+    build_udp_datagram = rel.build_udp_datagram
+    read_socks_addr = rel.read_socks_addr
+
+    echo = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    echo.bind(("127.0.0.1", 0))
+    echo.settimeout(0.2)
+    echo_port = echo.getsockname()[1]
+    stop = [False]
+
+    def echo_loop():
+        while not stop[0]:
+            try:
+                d, a = echo.recvfrom(65535)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                echo.sendto(d, a)
+            except Exception:
+                pass
+
+    import threading
+    threading.Thread(target=echo_loop, daemon=True).start()
+
+    fake = _FakeUpstream(allow_udp=True)
+    cfg = {"relay": {"socks_port": 0, "http_port": 0, "bind": "127.0.0.1",
+                     "require_amnezia": False, "upstreams": []},
+           "amnezia_servers": []}
+    srv = rel.RelayServer(cfg)
+    srv.ups = [rel.Upstream({"type": "socks5", "host": "127.0.0.1", "port": fake.port},
+                            label="Amnezia: тест")]
+    sp, _ = await srv.start()
+
+    good, extra = False, ""
+    try:
+        _, w, host, port = await _socks_udp_associate(sp)
+        us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        us.setblocking(False)
+        payload = b"haswell-udp-ok"
+        us.sendto(rel.build_udp_datagram("127.0.0.1", echo_port, payload), (host, port))
+        data = await asyncio.wait_for(asyncio.get_event_loop().sock_recv(us, 65535), 5)
+        parsed = rel.parse_udp_datagram(data)
+        good = bool(parsed) and parsed[3] == payload
+        extra = "порт ассоциации %d, ответ %r" % (port, parsed[3][:20] if parsed else None)
+        us.close()
+        w.close()
+    except Exception as e:
+        extra = str(e)[:80]
+    finally:
+        srv.stop()
+        fake.close()
+        stop[0] = True
+        echo.close()
+    return good, extra
+
+
+async def _test_relay_dns_fallback():
+    global parse_udp_datagram, build_udp_datagram, read_socks_addr
+    rel = _load_relay()
+    parse_udp_datagram = rel.parse_udp_datagram
+    build_udp_datagram = rel.build_udp_datagram
+    read_socks_addr = rel.read_socks_addr
+
+    # «DNS-сервер» по TCP: отвечает длиной + перевёрнутым запросом
+    dns = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    dns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    dns.bind(("127.0.0.1", 0))
+    dns.listen(8)
+    dns_port = dns.getsockname()[1]
+
+    import threading
+
+    def dns_loop():
+        while True:
+            try:
+                c, _ = dns.accept()
+            except OSError:
+                return
+            try:
+                ln = int.from_bytes(_recv_exact(c, 2), "big")
+                q = _recv_exact(c, ln)
+                c.sendall(len(q).to_bytes(2, "big") + q[::-1])
+            except Exception:
+                pass
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+
+    threading.Thread(target=dns_loop, daemon=True).start()
+
+    fake = _FakeUpstream(allow_udp=False)     # UDP не умеет, CONNECT умеет
+    cfg = {"relay": {"socks_port": 0, "http_port": 0, "bind": "127.0.0.1",
+                     "require_amnezia": False, "upstreams": []},
+           "amnezia_servers": []}
+    srv = rel.RelayServer(cfg)
+    srv.ups = [rel.Upstream({"type": "socks5", "host": "127.0.0.1", "port": fake.port},
+                            label="Amnezia: тест")]
+    rel.DNS_FALLBACK_PORTS.add(dns_port)
+    sp, _ = await srv.start()
+
+    good, extra = False, ""
+    try:
+        _, w, host, port = await _socks_udp_associate(sp)
+        us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        us.setblocking(False)
+        query = b"dns-query-bytes"
+        us.sendto(rel.build_udp_datagram("127.0.0.1", dns_port, query), (host, port))
+        data = await asyncio.wait_for(asyncio.get_event_loop().sock_recv(us, 65535), 8)
+        parsed = rel.parse_udp_datagram(data)
+        good = bool(parsed) and parsed[3] == query[::-1]
+        extra = "ответ %r" % (parsed[3][:20] if parsed else None)
+        us.close()
+        w.close()
+    except Exception as e:
+        extra = str(e)[:80]
+    finally:
+        rel.DNS_FALLBACK_PORTS.discard(dns_port)
+        srv.stop()
+        fake.close()
+        try:
+            dns.close()
+        except Exception:
+            pass
+    return good, extra
 
 
 TOTAL_MARK = "TOTAL"
