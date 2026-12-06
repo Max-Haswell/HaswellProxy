@@ -182,6 +182,18 @@ jobs:
             -PappVersionCode=${{ github.run_number }}
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/HaswellProxy-Android.apk"
 
+      # Проверяем, что в APK реально попали обе нативные библиотеки для всех ABI
+      - name: Проверить содержимое APK
+        run: |
+          unzip -l HaswellProxy-Android.apk | grep -E 'lib/(arm64-v8a|armeabi-v7a|x86_64)/' | tee /tmp/apk_libs.txt
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            for lib in libhev-socks5-tunnel.so libhaswelltunnel.so; do
+              grep -q "lib/$abi/$lib" /tmp/apk_libs.txt || {
+                echo "::error::В APK нет lib/$abi/$lib"; exit 1; }
+            done
+          done
+          echo "В APK 6 нативных библиотек (3 ABI x 2 .so)"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
