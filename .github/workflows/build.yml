@@ -36,24 +36,37 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name HaswellProxy --icon src\icon.ico --add-data src\haswell_engine.py;. --add-data src\dns_servers.py;. --add-data src\amnezia_finder.py;. --add-data src\relay_proxy.py;. --add-data src\geoip.py;. --add-data src\share_card.py;. --add-data src\portforward.py;. --add-data src\amnezia_lookup.py;. --add-data src\groups.json;. --add-data src\icon.png;. src\gui\haswell_gui.py
           move /y dist\HaswellProxy.exe HaswellProxy.exe
 
-      - name: Write build info
-        shell: powershell
-        run: |
-          $info = @(
-            "HaswellProxy - сборка $(Get-Date -Format 'yyyy-MM-dd HH:mm') UTC",
-            "коммит:  ${{ github.sha }}",
-            "ветка:   ${{ github.ref_name }}",
-            "сборка:  #${{ github.run_number }}",
-            "",
-            "Запуск: двойной клик по HaswellProxy.exe",
-            "Python и установка не нужны - программа самодостаточна."
-          )
-          Set-Content -Path BUILD.txt -Value $info -Encoding UTF8
-
+      # Упаковка на Python: PowerShell 5.1 ломает кириллические имена файлов.
       - name: Pack release archive
-        shell: powershell
+        shell: python
         run: |
-          Compress-Archive -Path HaswellProxy.exe, START.bat, README.md, "КАК-ЗАПУСТИТЬ.txt", BUILD.txt -DestinationPath HaswellProxy.zip -Force
+          import datetime, glob, os, zipfile
+
+          build_info = "\n".join([
+              "HaswellProxy - сборка " + datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M") + " UTC",
+              "коммит:  ${{ github.sha }}",
+              "ветка:   ${{ github.ref_name }}",
+              "сборка:  #${{ github.run_number }}",
+              "",
+              "Запуск: двойной клик по HaswellProxy.exe",
+              "Python и установка не нужны - программа самодостаточна.",
+          ]) + "\n"
+          with open("BUILD.txt", "w", encoding="utf-8") as f:
+              f.write(build_info)
+
+          members = ["HaswellProxy.exe", "START.bat", "README.md", "BUILD.txt"]
+          members += [f for f in glob.glob("*.txt")
+                      if f not in ("BUILD.txt", "GIT-GITHUB.txt")]
+
+          missing = [m for m in members if not os.path.exists(m)]
+          if missing:
+              raise SystemExit("не найдены файлы: %s" % missing)
+
+          with zipfile.ZipFile("HaswellProxy.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              for m in members:
+                  z.write(m)
+
+          print("HaswellProxy.zip:", ", ".join(members))
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
