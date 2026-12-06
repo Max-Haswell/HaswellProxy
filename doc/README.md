@@ -5,7 +5,7 @@
 собирается в `HaswellProxy.exe` одним кликом.
 
 [![build-exe](https://github.com/Max-Haswell/HaswellProxy/actions/workflows/build.yml/badge.svg)](https://github.com/Max-Haswell/HaswellProxy/actions/workflows/build.yml)
-[![latest build](https://img.shields.io/badge/%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-HaswellProxy.zip-blue)](https://github.com/Max-Haswell/HaswellProxy/releases/download/latest/HaswellProxy.zip)
+[![последний релиз](https://img.shields.io/github/v/release/Max-Haswell/HaswellProxy?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C)](https://github.com/Max-Haswell/HaswellProxy/releases/latest)
 
 ---
 
@@ -95,6 +95,8 @@
 | `portforward.py` | Авто-проброс портов через UPnP + инструкция |
 | `geoip.py` | Определение страны по IP |
 | `e2e_test.py` | 20 автотестов ядра |
+| `VERSION` | Базовая версия для автосборки релизов |
+| `tools/make_release_notes.py` | Сборка описания релиза: разделы и ссылки на коммиты |
 | `icon.ico`, `icon.png` | Иконка |
 
 ---
@@ -123,29 +125,35 @@
 
 ## Сборка на GitHub (автоматически)
 
-Workflow `.github/workflows/build.yml` собирает **готовый архив после каждого изменения** —
-на любой пуш, публикацию релиза и по кнопке. Локально собирать ничего не нужно.
+Workflow `.github/workflows/build.yml` собирает **готовый архив и полноценный релиз после
+каждого изменения** — на любой пуш, при публикации релиза и по кнопке.
 
 ```
 git push
    → GitHub Actions: build-exe
-   → 2-3 минуты: готов HaswellProxy.zip
-     (внутри: HaswellProxy.exe, START.bat, README.md, КАК-ЗАПУСТИТЬ.txt, BUILD.txt)
+   → 2-3 минуты: релиз HaswellProxy <версия> с архивом HaswellProxy.zip
 ```
 
-**Как забрать готовую программу (без Python и без сборки):**
+**Номер версии** берётся из файла `VERSION` плюс номер сборки:
+`4.2.1` → релизы `4.2.1.7`, `4.2.1.8`, `4.2.1.9`… Хотите новую версию — поменяйте
+`VERSION` на `4.3.0`, и пойдут релизы `4.3.0.N`.
 
-- **main** — [Releases → latest build](https://github.com/Max-Haswell/HaswellProxy/releases/tag/latest):
-  `HaswellProxy.zip` обновляется при каждом пуше, вход в GitHub не нужен.
-- **рабочая ветка** — тег `latest-<ветка>` в Releases
-  (например `latest-arena-c6fd746a-haswellproxy`).
-- **конкретная сборка** — Actions → `build-exe` → нужный запуск → Artifacts →
-  `HaswellProxy-build-<номер>` (нужен вход в GitHub, хранится 90 дней).
+**Описание релиза** собирается автоматически скриптом `tools/make_release_notes.py`:
+коммиты от предыдущего релиза до текущего раскладываются по разделам
+(Добавлено / Исправлено / Ускорено / Сборка и релизы / Тесты / Документация),
+каждый пункт — со ссылкой на свой коммит. Разделы определяются по префиксу коммита
+(`feat:`, `fix:`, `docs:`, `ci:`…), поэтому пишите коммиты в таком виде:
 
-Скачать zip → распаковать в любую папку → запустить `HaswellProxy.exe`.
-В `BUILD.txt` внутри архива видно, из какого коммита и когда он собран.
+```
+fix: исправлен обрыв TLS при split_sni
+feat: добавлен выбор стратегии фрагментации
+```
 
-**Релиз с версией:** Releases → Draft a new release → тег `v4.2.1` → Publish.
-Собранный `HaswellProxy.zip` автоматически прикрепится к релизу в Assets.
+**Как забрать готовую программу:**
+- [Releases](https://github.com/Max-Haswell/HaswellProxy/releases) → последний релиз →
+  **HaswellProxy.zip** в Assets. Скачать → распаковать → запустить `HaswellProxy.exe`.
+- Нужна конкретная сборка — вкладка Actions → `build-exe` → нужный запуск →
+  Artifacts → `HaswellProxy-<версия>` (хранится 90 дней, нужен вход в GitHub).
 
-Запустить сборку вручную: Actions → build-exe → Run workflow.
+Внутри архива: `HaswellProxy.exe`, `START.bat`, `README.md`, `КАК-ЗАПУСТИТЬ.txt`
+и `BUILD.txt` — из какого коммита и когда собрано.
