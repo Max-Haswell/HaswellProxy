@@ -15,6 +15,10 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.notes.outputs.version }}
+      tag: ${{ steps.notes.outputs.tag }}
+      title: ${{ steps.notes.outputs.title }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -113,3 +117,69 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: HaswellProxy.zip
+
+  # ------------------------------------------------------------------ Android
+  # APK-клиент: телефон → общий прокси на ПК → сервер Amnezia.
+  apk:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Install NDK
+        run: |
+          yes | sdkmanager --install "ndk;26.1.10909125" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+
+      - name: Fetch hev-socks5-tunnel
+        run: git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
+
+      - name: Build native tunnel (ndk-build)
+        run: |
+          mkdir -p /tmp/tun/jni
+          cp android/app/src/main/cpp/jni/* /tmp/tun/jni/
+          ln -s /tmp/hev /tmp/tun/jni/hev
+          cd /tmp/tun
+          "$ANDROID_NDK_HOME/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk \
+            NDK_APPLICATION_MK=jni/Application.mk -j4
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs"
+          cp -r libs/* "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/"
+          ls -R "$GITHUB_WORKSPACE/android/app/src/main/jniLibs" | head -n 20
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          gradle assembleRelease --no-daemon \
+            -PappVersionName=${{ needs.build.outputs.version }} \
+            -PappVersionCode=${{ github.run_number }}
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/HaswellProxy-Android.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HaswellProxy-Android-${{ needs.build.outputs.version }}
+          path: HaswellProxy-Android.apk
+          if-no-files-found: error
+
+      - name: Attach APK to release
+        if: github.event_name != 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: ${{ needs.build.outputs.title }}
+          files: HaswellProxy-Android.apk
