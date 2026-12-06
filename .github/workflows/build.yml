@@ -102,6 +102,8 @@ jobs:
           name: ${{ steps.notes.outputs.title }}
           body_path: release_notes.md
           prerelease: false
+          # без этого тег создаётся от main, а не от собранного коммита
+          target_commitish: ${{ github.sha }}
           make_latest: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
           files: HaswellProxy.zip
 
