@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+relay_proxy.py — «Общий прокси» для телефонов и других устройств.
+
+Задача: телефон (WhatsApp/Telegram или вся система) подключается к HaswellProxy,
+а HaswellProxy отправляет трафик дальше — через сервер из вашего конфига Amnezia
+(или через любой ваш SOCKS5). Получается цепочка:
+
+    телефон → HaswellProxy (этот компьютер) → сервер Amnezia → интернет
+
+Два входа:
+  1. SOCKS5 без пароля на 0.0.0.0:10808 — для Telegram («Прокси → SOCKS5»).
+  2. HTTP CONNECT прокси на 0.0.0.0:10809 — для WhatsApp («Прокси → вручную»)
+     и для системных настроек прокси на телефоне.
+
+Выходы (выбираются автоматически по живучести и пингу):
+  • серверы из вкладки Amnezia (если у них указан SOCKS-порт на сервере);
+  • пул прокси из вкладки «Прокси»;
+  • если ничего не задано — прямое подключение (телефон ходит через ваш IP).
+
+Все настройки — в haswellproxy.json, раздел "relay".
+"""
+
+import asyncio
+import base64
+import ipaddress
+import json
+import os
+import socket
+import statistics
+import struct
+import time
+
+VERSION = "1.0"
+
+
+# ============================================================================
+# Аутентификация и адреса
+# ============================================================================
+
+def _allowed_networks(networks):
+    result = []
+    for net in networks or []:
+        try:
+            result.append(ipaddress.ip_network(net, strict=False))
+        except Exception:
+            continue
+    return result
+
+
+def is_allowed(peer_ip, allowed):
+    if not allowed:
+        return True
+    try:
+        ip = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    for net in allowed:
+        if ip in net:
+            return True
+    return False
+
+
+def get_lan_ip():
+    """Локальный IP этого компьютера в домашней сети (для инструкции на телефоне)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+# ============================================================================
+# Выходы: список «куда отправлять трафик телефона»
+# ============================================================================
+
+class Upstream:
+    """Один выход: прямое соединение или SOCKS5/HTTP прокси."""
+
+    def __init__(self, spec, label=None):
+        self.spec = spec or {}
+        self.type = (self.spec.get("type") or "direct").lower()
+        self.host = self.spec.get("host", "")
+        self.port = int(self.spec.get("port") or 0)
+        self.username = self.spec.get("username", "") or ""
+        self.password = self.spec.get("password", "") or ""
+        self.label = label or ("напрямую" if self.type == "direct"
+                               else "%s:%s" % (self.host, self.port))
+        self.pings = []
+        self.ok = True if self.type == "direct" else False
+        self.fails = 0
+        self.last_err = ""
+
+    def note_ok(self, ms):
+        self.pings.append(ms)
+        if len(self.pings) > 6:
+            self.pings.pop(0)
+        self.ok = True
+        self.fails = 0
+        self.last_err = ""
+
+    def note_fail(self, err):
+        self.fails += 1
+        self.last_err = str(err)[:120]
+        if self.fails >= 2 and self.type != "direct":
+            self.ok = False
+
+    def score(self):
+        if self.type == "direct":
+            return 10 ** 6          # прямое — последний вариант
+        if not self.pings:
+            return 10 ** 7
+        return statistics.median(self.pings) * (1 + self.fails)
+
+
+def build_upstreams(cfg):
+    """
+    Выходы общего прокси. ЖЁСТКОЕ ПРАВИЛО: только серверы Amnezia с SOCKS-портом.
+    Если их нет — возвращаем пустой список, и сервер откажется запускаться.
+    Прямое соединение НЕ используется никогда (иначе трафик телефона
+    пойдёт через ваш домашний IP — именно то, чего вы избегаете).
+    """
+    outs = []
+    relay = (cfg.get("relay") or {})
+
+    # 1) явно заданные в relay.upstreams
+    for item in relay.get("upstreams") or []:
+        try:
+            u = Upstream(item)
+            if u.type != "direct":          # прямое запрещено
+                outs.append(u)
+        except Exception:
+            continue
+
+    # 2) серверы Amnezia с указанным socks_port
+    for srv in cfg.get("amnezia_servers") or []:
+        host = srv.get("host")
+        sport = srv.get("socks_port")
+        if host and sport and srv.get("use_in_relay", True):
+            outs.append(Upstream({
+                "type": "socks5", "host": host, "port": int(sport),
+                "username": srv.get("socks_user", ""),
+                "password": srv.get("socks_pass", ""),
+            }, label="Amnezia: %s" % (srv.get("label") or host)))
+
+    return outs
+
+
+# ============================================================================
+# Тест выходов
+# ============================================================================
+
+async def probe_upstream(up, timeout=4.0):
+    """Проверка выхода: CONNECT до gstatic через этот выход."""
+    host, port = "www.gstatic.com", 443
+    t0 = time.perf_counter()
+    try:
+        if up.type == "direct":
+            r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+        else:
+            r, w = await asyncio.wait_for(asyncio.open_connection(up.host, up.port), timeout)
+            if up.type.startswith("socks"):
+                await socks5_connect(r, w, up, host, port)
+            else:
+                await http_connect(r, w, up, host, port)
+        ms = (time.perf_counter() - t0) * 1000
+        up.note_ok(ms)
+        try:
+            w.close()
+        except Exception:
+            pass
+        return True, round(ms, 1)
+    except Exception as e:
+        up.note_fail(e)
+        return False, str(e)[:80]
+
+
+async def probe_all(ups):
+    await asyncio.gather(*(probe_upstream(u) for u in ups))
+
+
+# ============================================================================
+# Подключение через выход
+# ============================================================================
+
+async def socks5_connect(reader, writer, up, host, port, timeout=10):
+    if up.username:
+        methods = b"\x00\x02"
+    else:
+        methods = b"\x00"
+    writer.write(b"\x05" + bytes([len(methods)]) + methods)
+    await writer.drain()
+    rep = await asyncio.wait_for(reader.readexactly(2), timeout)
+    if rep[1] == 0xFF:
+        raise ConnectionError("SOCKS5: методы отклонены")
+    if rep[1] == 0x02:
+        u, p = up.username.encode(), up.password.encode()
+        writer.write(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+        await writer.drain()
+        a = await asyncio.wait_for(reader.readexactly(2), timeout)
+        if a[1] != 0:
+            raise ConnectionError("SOCKS5: неверный логин/пароль")
+    hb = host.encode("idna") if hasattr(host, "encode") else bytes(host)
+    if len(hb) > 255:
+        raise ConnectionError("SOCKS5: длинное имя")
+    writer.write(b"\x05\x01\x00\x03" + bytes([len(hb)]) + hb + int(port).to_bytes(2, "big"))
+    await writer.drain()
+    rep = await asyncio.wait_for(reader.readexactly(4), timeout)
+    if rep[1] != 0:
+        raise ConnectionError("SOCKS5: CONNECT отклонён (%d)" % rep[1])
+    atyp = rep[3]
+    if atyp == 1:
+        await asyncio.wait_for(reader.readexactly(6), timeout)
+    elif atyp == 3:
+        ln = await asyncio.wait_for(reader.readexactly(1), timeout)
+        await asyncio.wait_for(reader.readexactly(ln[0] + 2), timeout)
+    elif atyp == 4:
+        await asyncio.wait_for(reader.readexactly(18), timeout)
+
+
+async def http_connect(reader, writer, up, host, port, timeout=10):
+    extra = ""
+    if up.username:
+        cred = base64.b64encode(("%s:%s" % (up.username, up.password)).encode()).decode()
+        extra = "\r\nProxy-Authorization: Basic " + cred
+    writer.write(("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d%s\r\n\r\n"
+                  % (host, port, host, port, extra)).encode())
+    await writer.drain()
+    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
+    status = head.split(b"\r\n", 1)[0]
+    if b" 200" not in status:
+        raise ConnectionError("HTTP-прокси: %s" % status.decode("latin-1", "replace"))
+
+
+async def connect_via(up, host, port, timeout=10):
+    if up.type == "direct":
+        return await asyncio.wait_for(asyncio.open_connection(host, port, limit=65536), timeout)
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(up.host, up.port, limit=65536), timeout)
+    try:
+        if up.type.startswith("socks"):
+            await socks5_connect(reader, writer, up, host, port, timeout)
+        else:
+            await http_connect(reader, writer, up, host, port, timeout)
+        return reader, writer
+    except Exception:
+        try:
+            writer.close()
+        except Exception:
+            pass
+        raise
+
+
+async def pick_and_connect(ups, host, port):
+    """Пробует выходы по возрастанию счёта. Без выхода — исключение (никакого direct)."""
+    if not ups:
+        raise ConnectionError("Нет доступных выходов Amnezia. Добавьте сервер с SOCKS-портом.")
+    last_err = None
+    for up in sorted(ups, key=lambda u: u.score()):
+        try:
+            r, w = await connect_via(up, host, port)
+            if up.type != "direct":
+                up.note_ok(50)
+            return up, r, w
+        except Exception as e:
+            up.note_fail(e)
+            last_err = e
+            continue
+    raise ConnectionError("Все выходы Amnezia недоступны: %s" % str(last_err)[:120])
+
+
+async def pipe(a_r, a_w, b_r, b_w):
+    async def pump(src, dst):
+        try:
+            while True:
+                data = await src.read(65536)
+                if not data:
+                    break
+                dst.write(data)
+                await dst.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                dst.close()
+            except Exception:
+                pass
+    await asyncio.gather(pump(a_r, b_w), pump(b_r, a_w))
+
+
+# ============================================================================
+# SOCKS5-вход (для Telegram и системных настроек)
+# ============================================================================
+
+class RelayServer:
+    def __init__(self, cfg, log_fn=None):
+        self.cfg = cfg
+        self.relay = cfg.get("relay") or {}
+        self.ups = []
+        self.log = log_fn or (lambda *a: None)
+        self.servers = []
+        self.conn_count = 0
+        self.bytes_total = 0
+        self.started_at = None
+
+    def _allowed(self):
+        return _allowed_networks(self.relay.get("allowed_networks"))
+
+    async def refresh_upstreams(self):
+        self.ups = build_upstreams(self.cfg)
+        await probe_all(self.ups)
+
+    async def socks_client(self, reader, writer):
+        peer = writer.get_extra_info("peername") or ("?", 0)
+        if not is_allowed(peer[0], self._allowed()):
+            self.log("Relay: отклонён клиент %s (не из разрешённой сети)" % peer[0])
+            writer.close()
+            return
+        try:
+            ver, n = await asyncio.wait_for(reader.readexactly(2), 10)
+            await asyncio.wait_for(reader.readexactly(n), 10)
+            writer.write(b"\x05\x00")
+            await writer.drain()
+
+            head = await asyncio.wait_for(reader.readexactly(4), 10)
+            atyp = head[3]
+            if atyp == 1:
+                host = socket.inet_ntoa(await asyncio.wait_for(reader.readexactly(4), 10))
+            elif atyp == 3:
+                ln = (await asyncio.wait_for(reader.readexactly(1), 10))[0]
+                host = (await asyncio.wait_for(reader.readexactly(ln), 10)).decode()
+            else:
+                await asyncio.wait_for(reader.readexactly(16), 10)
+                host = "::1"
+            port = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 10), "big")
+
+            up, ur, uw = await pick_and_connect(self.ups, host, port)
+            self.conn_count += 1
+            self.log("Relay SOCKS5: %s → %s (%s)" % (peer[0], host, up.label))
+            writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+            await writer.drain()
+            await pipe(ur, uw, reader, writer)
+        except Exception as e:
+            self.log("Relay SOCKS5: соединение с %s закрыто (%s)" % (peer[0], str(e)[:60]))
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def http_client(self, reader, writer):
+        # HTTP CONNECT: как в обычном прокси
+        peer = writer.get_extra_info("peername") or ("?", 0)
+        if not is_allowed(peer[0], self._allowed()):
+            try:
+                writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                await writer.drain()
+            except Exception:
+                pass
+            writer.close()
+            return
+        try:
+            line = await asyncio.wait_for(reader.readline(), 15)
+            while True:
+                ln = await asyncio.wait_for(reader.readline(), 15)
+                if ln in (b"\r\n", b"\n", b""):
+                    break
+            parts = line.decode("latin-1").strip().split()
+            method = parts[0].upper()
+            target = parts[1]
+            if method != "CONNECT":
+                body = b"HaswellProxy: relay works only via CONNECT"
+                writer.write(b"HTTP/1.1 501 Not Implemented\r\nContent-Length: %d\r\n\r\n%s"
+                             % (len(body), body))
+                await writer.drain()
+                writer.close()
+                return
+            if ":" in target:
+                h, _, p = target.rpartition(":")
+                host, port = h, int(p)
+            else:
+                host, port = target, 443
+            up, ur, uw = await pick_and_connect(self.ups, host, port)
+            self.conn_count += 1
+            self.log("Relay HTTP: %s → %s (%s)" % (peer[0], host, up.label))
+            writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            await writer.drain()
+            await pipe(ur, uw, reader, writer)
+        except Exception as e:
+            self.log("Relay HTTP: закрыто (%s)" % str(e)[:60])
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def start(self):
+        if not self.ups:
+            raise RuntimeError(
+                "Общий прокси требует хотя бы один сервер Amnezia с SOCKS-портом.\n"
+                "Сначала импортируйте Amnezia (вкладка «Amnezia VPN») и укажите socks_port у сервера.\n"
+                "Трафик телефона не пойдёт напрямую через ваш IP.")
+        if self.relay.get("require_amnezia", True) and not any("Amnezia" in u.label for u in self.ups):
+            raise RuntimeError(
+                "Общий прокси настроен работать только через Amnezia, но не нашёл её серверов.\n"
+                "Добавьте сервер Amnezia с SOCKS-портом или отключите require_amnezia в конфиге.")
+        self.started_at = time.time()
+        socks_port = int(self.relay.get("socks_port", 10808))
+        http_port = int(self.relay.get("http_port", 10809))
+        bind = self.relay.get("bind", "0.0.0.0")
+        self.servers.append(await asyncio.start_server(self.socks_client, bind, socks_port, limit=65536))
+        self.servers.append(await asyncio.start_server(self.http_client, bind, http_port, limit=65536))
+        # Фактические порты (если передан 0 — берём назначенные системой)
+        try:
+            self.socks_port = self.servers[0].sockets[0].getsockname()[1]
+            self.http_port = self.servers[1].sockets[0].getsockname()[1]
+        except Exception:
+            self.socks_port, self.http_port = socks_port, http_port
+        self.log("Relay запущен: SOCKS5 %s:%d, HTTP %s:%d" % (bind, self.socks_port, bind, self.http_port))
+        return self.socks_port, self.http_port
+
+    def stop(self):
+        for s in self.servers:
+            try:
+                s.close()
+            except Exception:
+                pass
+        self.servers = []
+
+    def stats(self):
+        return {
+            "conns": self.conn_count,
+            "uptime": int(time.time() - self.started_at) if self.started_at else 0,
+            "lan_ip": get_lan_ip(),
+            "socks_port": int(self.relay.get("socks_port", 10808)),
+            "http_port": int(self.relay.get("http_port", 10809)),
+            "upstreams": [{"label": u.label, "ok": u.ok,
+                           "ping": round(statistics.median(u.pings), 1) if u.pings else None}
+                          for u in self.ups],
+        }
+
+
+if __name__ == "__main__":
+    print("LAN IP:", get_lan_ip())
+    print("Этот модуль встраивается в HaswellProxy, отдельный запуск не нужен.")

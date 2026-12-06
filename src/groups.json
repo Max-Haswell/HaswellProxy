@@ -1,0 +1,124 @@
+{
+  "dns_groups": [
+    {
+      "company": "Cloudflare",
+      "country": "США",
+      "note": "быстрый, приватный, поддерживает DoH/DoT",
+      "servers": [
+        {"name": "Основной", "ip": "1.1.1.1", "doh": "https://cloudflare-dns.com/dns-query?ct=application/dns-json&name=example.com&type=A"},
+        {"name": "Альтернативный", "ip": "1.0.0.1", "doh": "https://cloudflare-dns.com/dns-query?ct=application/dns-json&name=example.com&type=A"},
+        {"name": "IPv6 (не проверяется)", "ip": "2606:4700:4700::1111", "doh": null, "skip": true}
+      ]
+    },
+    {
+      "company": "Google",
+      "country": "США",
+      "note": "стабильный, известный, DoH на dns.google",
+      "servers": [
+        {"name": "Основной", "ip": "8.8.8.8", "doh": "https://dns.google/resolve?name=example.com&type=A"},
+        {"name": "Альтернативный", "ip": "8.8.4.4", "doh": "https://dns.google/resolve?name=example.com&type=A"}
+      ]
+    },
+    {
+      "company": "Quad9",
+      "country": "Швейцария",
+      "note": "блокирует известные угрозы, без логов",
+      "servers": [
+        {"name": "Основной", "ip": "9.9.9.9", "doh": "https://dns.quad9.net/dns-query"},
+        {"name": "Альтернативный", "ip": "149.112.112.112", "doh": "https://dns.quad9.net/dns-query"}
+      ]
+    },
+    {
+      "company": "Cisco OpenDNS",
+      "country": "США",
+      "note": "фильтрация фишинга, есть семейные фильтры",
+      "servers": [
+        {"name": "Primary", "ip": "208.67.222.222", "doh": null},
+        {"name": "Secondary", "ip": "208.67.220.220", "doh": null}
+      ]
+    },
+    {
+      "company": "AdGuard DNS",
+      "country": "Кипр",
+      "note": "блокирует рекламу и трекеры",
+      "servers": [
+        {"name": "Default 1", "ip": "94.140.14.14", "doh": "https://dns.adguard-dns.com/resolve?name=example.com&type=A"},
+        {"name": "Default 2", "ip": "94.140.15.15", "doh": "https://dns.adguard-dns.com/resolve?name=example.com&type=A"}
+      ]
+    },
+    {
+      "company": "Яндекс",
+      "country": "Россия",
+      "note": "быстрый внутри РФ, хорошая маршрутизация русских сайтов",
+      "servers": [
+        {"name": "Основной", "ip": "77.88.8.8", "doh": null},
+        {"name": "Безопасный (фильтр)", "ip": "77.88.8.1", "doh": null},
+        {"name": "Семейный (фильтр)", "ip": "77.88.8.7", "doh": null}
+      ]
+    },
+    {
+      "company": "SkyDNS",
+      "country": "Россия",
+      "note": "российский, с фильтрацией",
+      "servers": [
+        {"name": "Основной", "ip": "193.58.251.251", "doh": null}
+      ]
+    },
+    {
+      "company": "Comss.one",
+      "country": "Россия",
+      "note": "недавно вырос в популярности, помогает с заблокированными доменами",
+      "servers": [
+        {"name": "Основной", "ip": "83.220.169.155", "doh": "https://dns.comss.one/dns-query?name=example.com&type=A"}
+      ]
+    },
+    {
+      "company": "SafeDNS",
+      "country": "Россия",
+      "note": "контент-фильтрация для дома и организаций",
+      "servers": [
+        {"name": "Основной", "ip": "195.46.39.39", "doh": null}
+      ]
+    },
+    {
+      "company": "Verisign",
+      "country": "США",
+      "note": "очень быстрый DNS Роот-оператора .com/.net",
+      "servers": [
+        {"name": "Основной", "ip": "64.6.64.6", "doh": null}
+      ]
+    },
+    {
+      "company": "DNS.SB",
+      "country": "Нидерланды",
+      "note": "нет логов, DoH/DoT",
+      "servers": [
+        {"name": "Основной", "ip": "185.222.222.222", "doh": "https://doh.sb/dns-query?name=example.com&type=A"}
+      ]
+    },
+    {
+      "company": "CleanBrowsing",
+      "country": "США",
+      "note": "семейный и защитный фильтры",
+      "servers": [
+        {"name": "Основной", "ip": "185.228.168.9", "doh": null}
+      ]
+    },
+    {
+      "company": "Level3 / Lumen",
+      "country": "США",
+      "note": "классический публичный DNS от магистрального провайдера",
+      "servers": [
+        {"name": "Основной", "ip": "4.2.2.1", "doh": null}
+      ]
+    },
+    {
+      "company": "Mullvad",
+      "country": "Швеция",
+      "note": "приватный, без логов",
+      "servers": [
+        {"name": "Основной", "ip": "194.242.2.2", "doh": null}
+      ]
+    }
+  ]
+}

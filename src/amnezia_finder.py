@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+amnezia_finder.py — автоматический поиск и разбор конфигов AmneziaVPN.
+
+Зачем: чтобы не искать вручную файлы и не выяснять, в каком они формате.
+Модуль обходит типичные места, где лежат конфиги, и вытаскивает список серверов.
+
+Что ищет:
+  • ~/Downloads, ~/Desktop, ~/Documents, ~ (файлы *.vpn, *.ovpn, *.conf, *.json)
+  • Windows: %APPDATA%\\AmneziaVPN, %LOCALAPPDATA%\\AmneziaVPN, %USERPROFILE%\\AppData
+  • Linux: ~/.config/AmneziaVPN, ~/.local/share/AmneziaVPN
+  • macOS: ~/Library/Application Support/AmneziaVPN
+
+Форматы:
+  • файл .vpn с содержимым vpn://...
+  • JSON-экспорт Amnezia (containers / servers)
+  • .conf с текстом vpn:// внутри
+  • обычные WireGuard/OVPN конфиги (ищем Endpoint / remote — хотя бы один сервер)
+"""
+
+import base64
+import glob
+import json
+import os
+import sys
+import zlib
+
+HOME = os.path.expanduser("~")
+
+CONFIG_EXTS = (".vpn", ".ovpn", ".conf", ".json", ".txt")
+
+
+# ============================================================================
+# Разбор
+# ============================================================================
+
+def _b64_pad(s):
+    s = s.strip().replace("\n", "").replace("\r", "")
+    if s.startswith("vpn://"):
+        s = s[6:]
+    s = s.replace("-", "+").replace("_", "/")
+    return s + "=" * (-len(s) % 4)
+
+
+def decode_amnezia_uri(text):
+    raw = base64.b64decode(_b64_pad(text))
+    for attempt in ("zlib", "gzip", "raw"):
+        try:
+            if attempt == "zlib":
+                data = zlib.decompress(raw)
+            elif attempt == "gzip":
+                data = zlib.decompress(raw, 16 + zlib.MAX_WBITS)
+            else:
+                data = raw
+            obj = json.loads(data.decode("utf-8", "replace"))
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    raise ValueError("не удалось разобрать vpn:// (возможно, формат новее)")
+
+
+def parse_amnezia_conf(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        text = f.read().strip()
+    if not text:
+        raise ValueError("пустой файл")
+    if text.startswith("{"):
+        return json.loads(text)
+    if "vpn://" in text:
+        return decode_amnezia_uri(text[text.index("vpn://"):].split()[0].strip())
+    # WireGuard: ищем Endpoint
+    servers = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line.lower().startswith("endpoint"):
+            host = line.split("=", 1)[1].strip().split(":")[0]
+            if host:
+                servers.append({"host": host, "port": 51820, "proto": "wireguard"})
+    if servers:
+        return {"servers": servers}
+    # OpenVPN: ищем remote
+    for line in text.splitlines():
+        line = line.strip()
+        if line.lower().startswith("remote "):
+            parts = line.split()
+            if len(parts) >= 2:
+                port = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 443
+                return {"servers": [{"host": parts[1], "port": port, "protocol": "openvpn"}]}
+    raise ValueError("не похоже на конфиг Amnezia/WireGuard/OpenVPN")
+
+
+def _proto_of(c):
+    c = (c or "").lower()
+    for key, val in (("amneziawg", "amneziawg"), ("wireguard", "wireguard"), ("openvpn", "openvpn"),
+                     ("xray", "xray"), ("vless", "xray"), ("vmess", "xray"), ("reality", "xray"),
+                     ("cloak", "cloak"), ("shadowsocks", "shadowsocks"), ("mtproto", "mtproto")):
+        if key in c:
+            return val
+    return c or "?"
+
+
+def _port_of(cont):
+    for key in ("port", "server_port", "Port"):
+        if key in cont and str(cont[key]).isdigit():
+            return int(cont[key])
+    for inner_key in ("awg", "wireguard", "openvpn"):
+        inner = cont.get(inner_key)
+        if isinstance(inner, dict):
+            for key in ("port", "server_port", "Port"):
+                if key in inner and str(inner[key]).isdigit():
+                    return int(inner[key])
+    if "openvpn" in " ".join(str(k) for k in cont.keys()):
+        return 443
+    return 443
+
+
+def amnezia_servers_from_conf(conf):
+    out = []
+    for src in (conf.get("containers") or []):
+        host = (src.get("hostName") or "").strip()
+        if not host:
+            continue
+        out.append({"host": host, "port": _port_of(src), "proto": _proto_of(src.get("container")),
+                    "label": "%s · %s" % (host, _proto_of(src.get("container")))})
+    if not out:
+        for src in (conf.get("servers") or []):
+            host = (src.get("hostName") or src.get("host") or "").strip()
+            if not host:
+                continue
+            try:
+                port = int(src.get("port") or 443)
+            except Exception:
+                port = 443
+            proto = src.get("protocol") or "?"
+            out.append({"host": host, "port": port, "proto": proto,
+                        "label": "%s · %s" % (host, proto)})
+    return out
+
+
+# ============================================================================
+# Автопоиск
+# ============================================================================
+
+def candidate_dirs():
+    dirs = [
+        os.path.join(HOME, "Downloads"),
+        os.path.join(HOME, "Desktop"),
+        os.path.join(HOME, "Documents"),
+        HOME,
+        os.path.join(HOME, ".config", "AmneziaVPN"),
+        os.path.join(HOME, ".local", "share", "AmneziaVPN"),
+        os.path.join(HOME, "Library", "Application Support", "AmneziaVPN"),
+    ]
+    for env in ("APPDATA", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            dirs.append(os.path.join(base, "AmneziaVPN"))
+    if sys.platform.startswith("win"):
+        dirs.append(os.path.join(HOME, "AppData", "Roaming", "AmneziaVPN"))
+    seen, out = set(), []
+    for d in dirs:
+        if d and os.path.isdir(d) and d not in seen:
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def find_config_files(max_per_dir=300, max_age_days=None):
+    """Возвращает список путей, похожих на конфиги Amnezia/WireGuard/OpenVPN."""
+    found = []
+    for d in candidate_dirs():
+        try:
+            entries = sorted(glob.glob(os.path.join(d, "*")), key=os.path.getmtime, reverse=True)
+        except Exception:
+            continue
+        count = 0
+        for path in entries:
+            if count >= max_per_dir:
+                break
+            if not os.path.isfile(path):
+                continue
+            low = path.lower()
+            if not low.endswith(CONFIG_EXTS):
+                continue
+            base = os.path.basename(low)
+            # интересуют либо расширения Amnezia, либо имена с amnezia/vpn
+            if (low.endswith((".vpn", ".ovpn", ".conf"))
+                    or "amnezia" in base or base.startswith("vpn")):
+                found.append(path)
+                count += 1
+    # уникальные
+    seen, out = set(), []
+    for p in found:
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def collect_auto(max_files=40):
+    """
+    Полный автопоиск: находит файлы, разбирает, объединяет серверы.
+    Возвращает (servers, report) где report — список (файл, результат/ошибка).
+    """
+    servers, report, seen = [], [], set()
+    for path in find_config_files()[:max_files]:
+        try:
+            conf = parse_amnezia_conf(path)
+            got = amnezia_servers_from_conf(conf)
+        except Exception as e:
+            report.append((path, "пропущен: %s" % str(e)[:80]))
+            continue
+        if not got:
+            report.append((path, "файл прочитан, серверов не найдено"))
+            continue
+        added = 0
+        for s in got:
+            key = (s["host"], s["port"])
+            if key in seen:
+                continue
+            seen.add(key)
+            s.setdefault("socks_port", 1080)
+            s["enabled"] = True
+            s.setdefault("label", "%s · %s" % (s["host"], s.get("proto", "?")))
+            servers.append(s)
+            added += 1
+        report.append((path, "найдено серверов: %d%s" % (len(got), "" if added else " (все уже были)")))
+    return servers, report
+
+
+# ============================================================================
+# Проверка модуля без Amnezia
+# ============================================================================
+
+if __name__ == "__main__":
+    print("Ищу конфиги Amnezia в типичных местах…")
+    files = find_config_files()
+    if not files:
+        print("  ничего не найдено. Это нормально, если Amnezia ещё не экспортировала конфиг.")
+        print("  Проверенные папки:")
+        for d in candidate_dirs():
+            print("    -", d)
+    else:
+        print("  найдено файлов:", len(files))
+        for f in files:
+            print("   ", f)
+    servers, report = collect_auto()
+    print("\nСерверов собрано:", len(servers))
+    for s in servers:
+        print("   %-40s %s:%s" % (s.get("label"), s["host"], s["port"]))
