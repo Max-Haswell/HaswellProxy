@@ -40,7 +40,11 @@ jobs:
       - name: Pack release archive
         shell: python
         run: |
-          import datetime, glob, os, zipfile
+          import datetime, glob, os, sys, zipfile
+
+          # Консоль Windows-раннера не в UTF-8: без этого print падает на кириллице.
+          sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+          sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
           build_info = "\n".join([
               "HaswellProxy - сборка " + datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M") + " UTC",
