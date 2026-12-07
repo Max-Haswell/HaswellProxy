@@ -13,8 +13,11 @@ dns_servers.py — известные DNS-серверы, сгруппирова
 """
 
 import concurrent.futures as cf
+import ipaddress
 import json
 import os
+import re
+import subprocess
 import http.client
 import random
 import socket
@@ -452,6 +455,123 @@ def get_my_ip(timeout=4.0):
         except Exception:
             continue
     return None
+
+
+# ---------------------------------------------------------------------------
+# DNS, который сейчас настроен на этом компьютере
+# ---------------------------------------------------------------------------
+
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def _valid_ip(value):
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return None
+
+
+def parse_ipconfig_dns(text):
+    """
+    Достаёт DNS-серверы из вывода `ipconfig /all` (русского или английского).
+
+    Строка вида «DNS-серверы . . . : 1.1.1.1», а дополнительные адреса идут
+    на следующих строках без подписи, с отступом.
+    """
+    found = []
+
+    def add(value):
+        ip = _valid_ip(value)
+        if ip and ip not in found:
+            found.append(ip)
+
+    collecting = False
+    for line in text.splitlines():
+        head, sep, tail = line.partition(":")
+        is_dns_label = sep and "dns" in head.lower()
+        if is_dns_label:
+            collecting = True
+            for ip in _IPV4_RE.findall(tail):
+                add(ip)
+            continue
+        if collecting:
+            stripped = line.strip()
+            # строки-продолжения: только адреса, без слов
+            if stripped and all(ch.isdigit() or ch in ". " for ch in stripped):
+                for ip in _IPV4_RE.findall(stripped):
+                    add(ip)
+                continue
+            collecting = False
+    return found
+
+
+def parse_resolv_conf(text):
+    """DNS из /etc/resolv.conf (Linux, macOS)."""
+    found = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].lower() == "nameserver":
+            ip = _valid_ip(parts[1])
+            if ip and ip not in found:
+                found.append(ip)
+    return found
+
+
+def system_dns_servers():
+    """Какие DNS-серверы сейчас прописаны на компьютере (список IP)."""
+    if os.name == "nt":
+        try:
+            raw = subprocess.run(["ipconfig", "/all"], capture_output=True,
+                                 timeout=15).stdout
+        except Exception:
+            return []
+        for enc in ("cp866", "cp1251", "utf-8", "latin-1"):
+            try:
+                servers = parse_ipconfig_dns(raw.decode(enc, "replace"))
+            except Exception:
+                continue
+            if servers:
+                return servers
+        return []
+
+    for path in ("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                servers = parse_resolv_conf(f.read())
+        except OSError:
+            continue
+        if servers:
+            return servers
+    return []
+
+
+def check_system_dns(timeout=1.2):
+    """
+    DNS этого компьютера + задержка до каждого: настоящий запрос и TCP:53.
+    Возвращает [{"ip", "ms", "tcp_ms", "err"}].
+    """
+    rows = []
+    for ip in system_dns_servers():
+        row = {"ip": ip, "ms": None, "tcp_ms": None, "err": ""}
+        is_v4 = _IPV4_RE.fullmatch(ip) is not None
+        if is_v4:
+            try:
+                ms, err, _samples = measure_udp(ip, timeout=timeout, rounds=2)
+                row["ms"] = ms
+                row["err"] = err or ""
+            except Exception as e:
+                row["err"] = str(e)[:60]
+            try:
+                tcp_ms, tcp_err = ping_dns_tcp(ip, timeout=timeout)
+                row["tcp_ms"] = tcp_ms
+                if tcp_err and not row["err"]:
+                    row["err"] = tcp_err
+            except Exception:
+                pass
+        else:
+            row["err"] = "IPv6 — замер только по IPv4"
+        rows.append(row)
+    return rows
 
 
 def recommend(results):

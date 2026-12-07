@@ -618,6 +618,23 @@ async def main(total=0):
        and servers_ping == [4, 1],
        "порядок: %s" % ", ".join(order_ping))
 
+    # ---- 22. DNS, который сейчас стоит на компьютере ----
+    ipconfig_ru = ("   DNS-серверы . . . . . . . . . . . : 192.168.1.1\n"
+                   "                                       1.1.1.1\n"
+                   "   DNS-серверы . . . . . . . . . . . : fe80::1%12\n")
+    ipconfig_en = ("   DNS Servers . . . . . . . . . . . : 8.8.8.8\n"
+                   "                                       8.8.4.4\n"
+                   "   NetBIOS over Tcpip. . . . . . . . : Enabled\n")
+    resolv = "nameserver 9.9.9.9\nnameserver fe80::1\n"
+    ru_ips = dnsmod.parse_ipconfig_dns(ipconfig_ru)
+    en_ips = dnsmod.parse_ipconfig_dns(ipconfig_en)
+    resolv_ips = dnsmod.parse_resolv_conf(resolv)
+    ok("22. DNS компьютера: русский и английский ipconfig, resolv.conf",
+       ru_ips == ["192.168.1.1", "1.1.1.1"]
+       and en_ips == ["8.8.8.8", "8.8.4.4"]
+       and resolv_ips == ["9.9.9.9", "fe80::1"],
+       "ru=%s en=%s" % (ru_ips, en_ips))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

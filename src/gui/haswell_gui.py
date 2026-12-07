@@ -1127,6 +1127,7 @@ class App(tk.Tk):
             pass
 
     def _dns_autocheck(self):
+        self._dns_check_local()
         if getattr(self, "_dns_running", False):
             return
         self._dns_running = True
@@ -1138,7 +1139,9 @@ class App(tk.Tk):
                    "проверяются ВСЕ серверы и все их режимы (обычный, семейный, с блокировкой "
                    "рекламы). «DNS, мс» — минимум из 3 настоящих запросов, «Пинг, мс» — TCP:53, "
                    "как ping в консоли, DoH — когда UDP режут. Проверка стартует сама. "
-                   "Кнопка «Сортировка» ставит наверх компании с самым низким пингом.")
+                   "Кнопка «Сортировка» ставит наверх компании с самым низким пингом. "
+                   "Строка «DNS на этом компьютере» показывает, какой DNS сейчас прописан "
+                   "в системе и сколько до него миллисекунд.")
         top.pack(fill="x", padx=12, pady=(12, 8))
 
         bar = tk.Frame(top.body, bg=C.bg2)
@@ -1147,6 +1150,9 @@ class App(tk.Tk):
                    command=lambda: self._dns_start_benchmark()).pack(side="left")
         ttk.Button(bar, text="Скопировать лучший как DNS",
                    command=self._dns_copy_best).pack(side="left", padx=8)
+
+        ttk.Button(bar, text="DNS на ПК",
+                   command=lambda: self._dns_check_local(force=True)).pack(side="left", padx=8)
 
         # Сортировка: по пингу (быстрые компании сверху) или как в списке
         self._dns_sort = getattr(self, "_dns_sort", "ping")
@@ -1160,6 +1166,12 @@ class App(tk.Tk):
         self.dns_status = tk.Label(top.body, text="Вкладка DNS: готово к проверке.",
                                    bg=C.bg2, fg=C.tx1, font=("Segoe UI", 9))
         self.dns_status.pack(anchor="w", pady=(10, 0))
+
+        # какой DNS сейчас прописан на этом компьютере и сколько до него
+        self._dns_local = []
+        self.lbl_dns_local = tk.Label(top.body, text="DNS на этом компьютере: проверяю…",
+                                      bg=C.bg2, fg=C.acc, font=("Segoe UI", 9))
+        self.lbl_dns_local.pack(anchor="w", pady=(4, 0))
 
         tbl = Card(self.tab_dns, "Результаты",
                    "клик по компании — свернуть или развернуть её серверы. "
@@ -1226,6 +1238,54 @@ class App(tk.Tk):
             self._dns_open_groups.add(company)
         self._dns_redraw()
 
+    def _dns_check_local(self, force=False):
+        """Узнаёт, какой DNS сейчас настроен на компьютере, и меряет до него задержку."""
+        if getattr(self, "_dns_local_busy", False):
+            return
+        self._dns_local_busy = True
+        lbl = getattr(self, "lbl_dns_local", None)
+        if lbl is not None:
+            lbl.configure(text="DNS на этом компьютере: проверяю…")
+
+        def worker():
+            try:
+                rows = DNSMOD.check_system_dns()
+            except Exception as e:
+                rows = []
+                self.log("DNS компьютера: не удалось проверить (%s)" % str(e)[:60])
+            self.ui(lambda: self._dns_local_apply(rows))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _dns_local_apply(self, rows):
+        self._dns_local_busy = False
+        self._dns_local = rows or []
+        lbl = getattr(self, "lbl_dns_local", None)
+        if lbl is None:
+            return
+        if not self._dns_local:
+            lbl.configure(text="DNS на этом компьютере: не удалось определить "
+                               "(нужен доступ к настройкам сети)")
+            self._dns_redraw()
+            return
+        parts = []
+        for r in self._dns_local:
+            if r.get("ms") is not None:
+                text = "%s — DNS %.0f мс" % (r["ip"], r["ms"])
+                if r.get("tcp_ms") is not None:
+                    text += ", пинг %.0f мс" % r["tcp_ms"]
+            elif r.get("tcp_ms") is not None:
+                text = "%s — пинг %.0f мс" % (r["ip"], r["tcp_ms"])
+            else:
+                text = "%s — нет ответа" % r["ip"]
+            parts.append(text)
+        lbl.configure(text="DNS на этом компьютере: " + "; ".join(parts))
+        self.log("DNS компьютера: " + "; ".join(parts))
+        self._dns_redraw()
+
+    def _dns_local_ips(self):
+        return set(r.get("ip") for r in getattr(self, "_dns_local", []) if r.get("ip"))
+
     def _dns_sort_label(self):
         """Надпись на кнопке сортировки: что включено сейчас."""
         mode = getattr(self, "_dns_sort", "ping")
@@ -1263,11 +1323,16 @@ class App(tk.Tk):
             br = results[bi]
             is_open = company in self._dns_open_groups
             arrow = "▼" if is_open else "▶"
+            local_ips = self._dns_local_ips()
+            company_local = any(results[i]["ip"] in local_ips for i in items)
+            state = self._dns_state_text(br, bi == best_i)
+            if company_local:
+                state += " · сейчас на ПК"
             vals = (u"%s %s" % (arrow, company),
                     br.get("country", ""), br["ip"],
                     self._ms_cell(br.get("ms")), self._ms_cell(br.get("tcp_ms")),
                     self._ms_cell(br.get("doh_ms")),
-                    self._dns_state_text(br, bi == best_i))
+                    state)
             iid = tree.insert("", "end", values=vals,
                               tags=(self._dns_tag(br, bi == best_i),))
             self._dns_rows[iid] = ("company", company, bi)
@@ -1280,11 +1345,14 @@ class App(tk.Tk):
                 kind = r.get("kind") or ""
                 if kind:
                     label += "  · " + kind
+                srv_state = self._dns_state_text(r, i == best_i)
+                if r["ip"] in local_ips:
+                    srv_state += " · сейчас на ПК"
                 cid = tree.insert("", "end", values=(
                     label, "", r["ip"],
                     self._ms_cell(r.get("ms")), self._ms_cell(r.get("tcp_ms")),
                     self._ms_cell(r.get("doh_ms")),
-                    self._dns_state_text(r, i == best_i)),
+                    srv_state),
                     tags=(self._dns_tag(r, i == best_i),))
                 self._dns_rows[cid] = ("server", company, i)
 
