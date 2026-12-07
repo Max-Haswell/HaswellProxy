@@ -131,3 +131,58 @@ def _valid_host(h):
     # домен
     return bool(re.match(r"^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
                          r"(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)+$", h))
+
+
+# ============================================================================
+# ПИНГ ДЛЯ UDP-ПРОТОКОЛОВ
+# ============================================================================
+
+RE_PING_MS = re.compile(
+    r"(?:time|время|temps|tiempo|zeit|aika)\s*[=<]\s*(\d+(?:[.,]\d+)?)\s*(?:ms|мс)",
+    re.I)
+
+
+def parse_ping_ms(text):
+    """
+    «Ответ от 1.2.3.4: число байт=32 время=42мс TTL=51» → 42.0 (или None).
+
+    Нужен, чтобы одинаково понимать английский и русский вывод ping.
+    """
+    m = RE_PING_MS.search(text or "")
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", "."))
+    except ValueError:
+        return None
+
+
+def icmp_ping(host, timeout=1.5):
+    """
+    Пинг хоста системной утилитой ping (ICMP). Возвращает (ms, err).
+
+    Зачем: у AmneziaWG/WireGuard порт UDP (51820, 5375…), и TCP-проверка
+    «порт закрыт» врёт по определению. ICMP показывает, жив ли сервер.
+    """
+    import os
+    import subprocess
+    if not host:
+        return None, "нет адреса"
+    wait = max(1, int(round(timeout)))
+    if os.name == "nt":
+        cmd = ["ping", "-n", "1", "-w", str(wait * 1000), host]
+    else:
+        cmd = ["ping", "-c", "1", "-W", str(wait), host]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             timeout=wait + 4)
+    except Exception:
+        return None, "ping недоступен"
+    raw = (res.stdout or b"") + (res.stderr or b"")
+    text = raw.decode("cp866" if os.name == "nt" else "utf-8", "replace")
+    ms = parse_ping_ms(text)
+    if ms is not None:
+        return ms, None
+    if "ttl" in text.lower():
+        return 0.0, None
+    return None, "нет ответа на ICMP"

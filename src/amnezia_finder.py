@@ -61,6 +61,66 @@ def decode_amnezia_uri(text):
     raise ValueError("не удалось разобрать vpn:// (возможно, формат новее)")
 
 
+AWG_KEYS = frozenset((
+    "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+    "i1", "i2", "i3", "i4", "i5", "headerprotectionkey", "contentpaddingaddition",
+    "rekeyaftertime", "rekeytimeout", "rejectaftertime", "keepalivetimeout",
+    "maxhandshakeattempts",
+))
+
+
+def split_endpoint(value):
+    """
+    «1.2.3.4:5375» → (host, port), «[2a01::1]:5375» → (host, port),
+    «vpn.example.com:51820» → (host, port), «vpn.example.com» → (host, None).
+    """
+    value = (value or "").strip().strip('"').strip("'")
+    if value.startswith("["):
+        end = value.find("]")
+        if end > 0:
+            host = value[1:end]
+            rest = value[end + 1:].lstrip(":")
+            return host, int(rest) if rest.isdigit() else None
+    if value.count(":") == 1:
+        host, _, port = value.partition(":")
+        if port.isdigit():
+            return host.strip(), int(port)
+    return value, None
+
+
+def parse_wg_conf(text):
+    """
+    Текст WireGuard/AmneziaWG .conf → {"servers": [...], "proto": ...} или None.
+
+    Важно: берём настоящий порт из «Endpoint = host:5375», а протокол определяем
+    по параметрам обфускации AmneziaWG (Jc, S1…S4, H1…H4, I1…I5 и т. д.).
+    """
+    endpoint, awg = None, False
+    dns = ""
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        low = key.strip().lower()
+        val = val.strip()
+        if low == "endpoint":
+            endpoint = val
+        elif low in AWG_KEYS:
+            awg = True
+        elif low == "dns":
+            dns = val
+    if not endpoint:
+        return None
+    host, port = split_endpoint(endpoint)
+    if not host:
+        return None
+    proto = "amneziawg" if awg else "wireguard"
+    return {"servers": [{"host": host, "port": port or 51820, "proto": proto,
+                         "label": "%s · %s" % (host, proto)}],
+            "proto": proto, "dns": dns, "endpoint": endpoint}
+
+
 def parse_amnezia_conf(path):
     with open(path, "r", encoding="utf-8", errors="replace") as f:
         text = f.read().strip()
@@ -70,16 +130,10 @@ def parse_amnezia_conf(path):
         return json.loads(text)
     if "vpn://" in text:
         return decode_amnezia_uri(text[text.index("vpn://"):].split()[0].strip())
-    # WireGuard: ищем Endpoint
-    servers = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.lower().startswith("endpoint"):
-            host = line.split("=", 1)[1].strip().split(":")[0]
-            if host:
-                servers.append({"host": host, "port": 51820, "proto": "wireguard"})
-    if servers:
-        return {"servers": servers}
+    # WireGuard / AmneziaWG: настоящий Endpoint с портом и протоколом
+    wg = parse_wg_conf(text)
+    if wg:
+        return wg
     # OpenVPN: ищем remote
     for line in text.splitlines():
         line = line.strip()
@@ -133,7 +187,9 @@ def amnezia_servers_from_conf(conf):
                 port = int(src.get("port") or 443)
             except Exception:
                 port = 443
-            proto = src.get("protocol") or "?"
+            proto = _proto_of(src.get("protocol") or src.get("proto") or "")
+            if proto == "?" and src.get("proto"):
+                proto = src["proto"]
             out.append({"host": host, "port": port, "proto": proto,
                         "label": "%s · %s" % (host, proto)})
     return out

@@ -262,77 +262,13 @@ def decode_amnezia_uri(text):
 
 
 def parse_amnezia_conf(path):
-    """Любой файл Amnezia: .vpn / .conf / .json / текст vpn:// → dict."""
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        text = f.read().strip()
-    if text.startswith("{"):
-        return json.loads(text)
-    if "vpn://" in text:
-        idx = text.index("vpn://")
-        frag = text[idx:].split()[0].strip()
-        return decode_amnezia_uri(frag)
-    raise ValueError("не похоже на конфиг Amnezia (нет ни JSON, ни vpn://)")
+    """Любой конфиг: JSON, vpn://, .conf WireGuard/AmneziaWG, .ovpn — через finder."""
+    return AMFIND.parse_amnezia_conf(path)
 
 
 def amnezia_servers_from_conf(conf):
-    """Достаём список серверов с host/port/протоколом из разных версий формата."""
-    out = []
-    containers = conf.get("containers") or []
-    servers = conf.get("servers") or []
-
-    def proto_of(c):
-        c = (c or "").lower()
-        if "amneziawg" in c:
-            return "amneziawg"
-        if "wireguard" in c or c == "wg":
-            return "wireguard"
-        if "openvpn" in c:
-            return "openvpn"
-        if "xray" in c or "vless" in c or "vmess" in c or "reality" in c:
-            return "xray"
-        if "cloak" in c:
-            return "cloak"
-        if "shadowsocks" in c or "ss" == c:
-            return "shadowsocks"
-        if "mtproto" in c or "telegram" in c:
-            return "mtproto"
-        return c or "?"
-
-    def port_of(cont):
-        for key in ("port", "server_port", "Port"):
-            if key in cont and str(cont[key]).isdigit():
-                return int(cont[key])
-        inner = cont.get("awg") or cont.get("wireguard") or {}
-        if isinstance(inner, dict):
-            p = inner.get("port") or inner.get("server_port")
-            if str(p).isdigit():
-                return int(p)
-        if "openvpn" in " ".join(str(k) for k in cont.keys()):
-            return 443
-        return 443
-
-    if containers:
-        for cont in containers:
-            name = cont.get("container") or ""
-            host = (cont.get("hostName") or "").strip()
-            if not host:
-                continue
-            out.append({"host": host, "port": port_of(cont), "proto": proto_of(name),
-                        "label": "%s · %s" % (host, proto_of(name))})
-    elif servers:
-        for s in servers:
-            host = (s.get("hostName") or s.get("host") or "").strip()
-            if not host:
-                continue
-            port = s.get("port") or 443
-            try:
-                port = int(port)
-            except Exception:
-                port = 443
-            proto = (s.get("protocol") or "?")
-            out.append({"host": host, "port": port, "proto": proto,
-                        "label": "%s · %s" % (host, proto)})
-    return out
+    """Список серверов (host, port, proto) из разобранного конфига."""
+    return AMFIND.amnezia_servers_from_conf(conf)
 
 
 def tcp_ping(host, port=443, timeout=2.0):
@@ -1105,7 +1041,8 @@ class App(tk.Tk):
     def _build_amnezia(self):
         top = Card(self.tab_amnezia, "AmneziaVPN",
                    "Автоматический импорт: программа сама ищет конфиги и добавляет серверы. "
-                   "Или выберите файл вручную.")
+                   "Или выберите файл вручную — подходят и .conf от AmneziaWG/WireGuard "
+                   "(порт берётся из строки Endpoint).")
         top.pack(fill="x", padx=12, pady=(12, 8))
 
         row = tk.Frame(top.body, bg=C.bg2)
@@ -1126,7 +1063,9 @@ class App(tk.Tk):
         self.amn_status.pack(anchor="w", pady=(10, 0))
 
         tbl = Card(self.tab_amnezia, "Серверы Amnezia",
-                   "пинг по TCP до порта каждого сервера. Зелёные — рабочие и быстрые.")
+                   "пинг до сервера: XRay/OpenVPN — по TCP до порта, "
+                   "AmneziaWG/WireGuard — по ICMP (их порт UDP, TCP там не работает). "
+                   "Зелёные — рабочие и быстрые.")
         tbl.pack(fill="both", expand=True, padx=12, pady=(0, 8))
         self.tree_amn = self._make_tree(tbl.body, ("label", "proto", "country", "ping", "state"),
                                         {"label": ("Сервер", 250, "w"),
@@ -1143,12 +1082,15 @@ class App(tk.Tk):
         ttk.Button(btns, text="Убрать выбранный",
                    style="Danger.TButton", command=self._remove_amnezia).pack(side="left", padx=8)
 
-        note_text = ("Что умеет: автопоиск конфигов (vpn://, .vpn, .conf, .json), ручное "
+        note_text = ("Что умеет: автопоиск конфигов (vpn://, .vpn, .conf, .json), разбор "
+                     ".conf от AmneziaWG/WireGuard (порт и протокол — из файла), ручное "
                      "добавление по IP/ключу, определение страны по IP, пинг каждого сервера, "
                      "запуск клиента AmneziaVPN, выход для общего прокси (нужен SOCKS-порт).\n"
-                     "Почему пинг может быть «—»: проверка идёт по TCP. AmneziaWG работает "
-                     "по UDP (51820) — по TCP он молчит, это нормально: такой сервер "
-                     "рабочий, просто пинг по TCP не виден. Туннель проверяйте по кнопке "
+                     "Почему пинг «—» или «порт закрыт»: XRay/OpenVPN проверяются по TCP, "
+                     "а AmneziaWG/WireGuard живут на UDP (51820, 5375…) — там TCP молчит "
+                     "по определению. Для них программа пингует хост по ICMP и пишет "
+                     "«хост жив». Если и ICMP молчит — сервер может блокировать ping, "
+                     "это не значит, что он не работает: туннель проверяйте кнопкой "
                      "«Проверить прокси» на главной.")
         note = tk.Label(tbl.body, justify="left", wraplength=860, bg=C.bg2, fg=C.tx2,
                         font=("Segoe UI", 9), text=note_text)
@@ -1193,40 +1135,6 @@ class App(tk.Tk):
             self.ui(apply)
 
         threading.Thread(target=worker, daemon=True).start()
-
-    def _import_amnezia(self):
-        path = filedialog.askopenfilename(
-            title="Конфиг AmneziaVPN",
-            filetypes=[("Конфиги Amnezia", "*.vpn *.conf *.json *.txt"), ("Все файлы", "*.*")])
-        if not path:
-            return
-        try:
-            conf = AMFIND.parse_amnezia_conf(path)
-            servers = AMFIND.amnezia_servers_from_conf(conf)
-        except Exception as e:
-            messagebox.showerror("HaswellProxy", "Не удалось разобрать конфиг:\n%s" % e)
-            return
-        if not servers:
-            messagebox.showwarning("HaswellProxy",
-                                   "Файл прочитан, но серверов не нашлось.\n"
-                                   "Попробуйте автоимпорт или пришлите этот файл — разберёмся.")
-            return
-        self.cfg.setdefault("amnezia_servers", [])
-        known = {(s.get("host"), s.get("port")) for s in self.cfg["amnezia_servers"]}
-        added = 0
-        for sv in servers:
-            if (sv["host"], sv["port"]) not in known:
-                sv["enabled"] = True
-                sv["socks_port"] = sv.get("socks_port", 1080)
-                self.cfg["amnezia_servers"].append(sv)
-                added += 1
-        self._save_cfg()
-        self._reload_amnezia_into_engine()
-        self._fill_amnezia_table()
-        self.amn_status.configure(
-            text="Импортировано серверов: %d (всего %d). Нажимаю пинг." % (added, len(self.cfg["amnezia_servers"])))
-        self.log("Amnezia: импортировано %d из %s" % (added, os.path.basename(path)))
-        self._ping_amnezia_all()
 
     # ---------------- вкладка «Настройки» ----------------
     # ---------------- автопроверка DNS при заходе на вкладку ----------------
@@ -2569,8 +2477,8 @@ class App(tk.Tk):
         if not path:
             return
         try:
-            conf = parse_amnezia_conf(path)
-            servers = amnezia_servers_from_conf(conf)
+            conf = AMFIND.parse_amnezia_conf(path)
+            servers = AMFIND.amnezia_servers_from_conf(conf)
         except Exception as e:
             messagebox.showerror("HaswellProxy", "Не удалось разобрать конфиг:\n%s" % e)
             return
@@ -2580,21 +2488,31 @@ class App(tk.Tk):
                                    "Пришлите этот конфиг — скажу, как поддержать его формат.")
             return
         self.cfg.setdefault("amnezia_servers", [])
-        known = {(s.get("host"), s.get("port")) for s in self.cfg["amnezia_servers"]}
-        added = 0
+        by_host = {x.get("host"): x for x in self.cfg["amnezia_servers"] if x.get("host")}
+        added = updated = 0
         for s in servers:
-            if (s["host"], s["port"]) not in known:
-                s["enabled"] = True
-                s["socks_port"] = s.get("socks_port", 1080)
-                self.cfg["amnezia_servers"].append(s)
-                added += 1
+            old_srv = by_host.get(s["host"])
+            if old_srv is not None:
+                # Тот же сервер, но раньше порт/протокол были угаданы неверно
+                # (например, 51820 вместо настоящего 5375 из Endpoint).
+                if (old_srv.get("port"), old_srv.get("proto")) != (s["port"], s["proto"]):
+                    old_srv.update({"port": s["port"], "proto": s["proto"],
+                                    "label": s.get("label") or old_srv.get("label")})
+                    updated += 1
+                continue
+            s["enabled"] = True
+            s["socks_port"] = s.get("socks_port", 1080)
+            self.cfg["amnezia_servers"].append(s)
+            by_host[s["host"]] = s
+            added += 1
         self._save_cfg()
         self._reload_amnezia_into_engine()
         self._fill_amnezia_table()
         self.amn_status.configure(
-            text="Импортировано серверов: %d (всего %d). Нажмите «Пинг всех серверов»."
-                 % (added, len(self.cfg["amnezia_servers"])))
-        self.log("Amnezia: импортировано %d серверов из %s" % (added, os.path.basename(path)))
+            text="Импортировано: %d, обновлено: %d (всего %d). Пингую…"
+                 % (added, updated, len(self.cfg["amnezia_servers"])))
+        self.log("Amnezia: импортировано %d, обновлено %d из %s"
+                 % (added, updated, os.path.basename(path)))
         self._ping_amnezia_all()
 
     def _reload_amnezia_into_engine(self):
@@ -2621,7 +2539,8 @@ class App(tk.Tk):
         for s in servers:
             self.tree_amn.insert("", "end", values=self._amn_row(s))
         # запускаем определение страны в фоне, если ещё не сделано
-        missing = [s for s in servers if not s.get("geo") and s.get("host")]
+        missing = [s for s in servers
+                   if not s.get("geo") and s.get("host") and not s.get("geo_tried")]
         if missing and GEO:
             self.log("Amnezia: определяю страны для %d серверов…" % len(missing))
             threading.Thread(target=self._geolocate_servers, args=(missing,), daemon=True).start()
@@ -2635,6 +2554,8 @@ class App(tk.Tk):
             country_txt = country
             if geo.get("city"):
                 country_txt += ", " + geo["city"]
+        elif s.get("geo_tried"):
+            country_txt = "не определилась"
         else:
             country_txt = "определяю…" if s.get("host") else "—"
         ping = s.get("ping_ms")
@@ -2653,16 +2574,24 @@ class App(tk.Tk):
             return
 
         def apply():
+            lost = []
             for s in servers:
                 g = geos.get(s.get("host"))
-                if g:
+                if g and (g.get("country") or g.get("code")):
                     s["geo"] = g
+                else:
+                    s["geo_tried"] = True
+                    lost.append(s.get("host") or "?")
             self._save_cfg()
             self._fill_amnezia_table_norecurse()
             for s in servers:
                 g = s.get("geo") or {}
                 if g.get("country"):
                     self.log("Amnezia: %s → %s" % (s.get("host"), g.get("country")))
+            if lost:
+                self.log("Amnezia: страну не удалось определить для %s — GeoIP-сервисы "
+                         "не ответили. Сервер это не ломает: пинг и подключение важнее."
+                         % ", ".join(lost))
         self.ui(apply)
 
     def _fill_amnezia_table_norecurse(self):
@@ -2677,7 +2606,6 @@ class App(tk.Tk):
             messagebox.showinfo("HaswellProxy",
                                 "Сначала добавьте сервер: «+ Добавить сервер» или «Автоимпорт конфигов».")
             return
-        # перерисовываем с колонкой «проверяю…»
         self.tree_amn.delete(*self.tree_amn.get_children())
         for s in servers:
             row = list(self._amn_row(s))
@@ -2685,37 +2613,63 @@ class App(tk.Tk):
             self.tree_amn.insert("", "end", values=tuple(row))
         self.amn_status.configure(text="Опрашиваю %d серверов…" % len(servers))
 
+        def icmp(host):
+            if not ALOOKUP:
+                return None, "модуль проверки не найден"
+            return ALOOKUP.icmp_ping(host, timeout=1.5)
+
+        def check(s):
+            """
+            (сервер, мс, ошибка, порт-подпись, udp).
+
+            AmneziaWG и WireGuard живут на UDP — TCP-проверка там всегда врёт
+            «порт закрыт», поэтому такие серверы проверяем по ICMP.
+            """
+            host = s.get("host") or ""
+            port = int(s.get("port") or 443)
+            proto = (s.get("proto") or "").lower()
+            udp = proto in ("amneziawg", "wireguard")
+            if not host:
+                return s, None, "нет адреса", "", udp
+            if udp:
+                ms, err = icmp(host)
+                return s, ms, err, "%d/udp" % port, True
+
+            ms, err = tcp_ping(host, port, timeout=2.5)
+            if err == "таймаут":
+                # Протокол мог быть определён как «авто»: сервер может быть UDP.
+                icmp_ms, _icmp_err = icmp(host)
+                if icmp_ms is not None:
+                    return s, icmp_ms, None, "%d/udp?" % port, True
+            return s, ms, err, "%d/tcp" % port, udp
+
         def worker():
-            results = []
-            for s in servers:
-                host = s.get("host") or ""
-                port = int(s.get("port") or 443)
-                if not host:
-                    results.append((s, None, "нет адреса"))
-                    continue
-                # сначала DNS — чтобы объяснить причину точно
-                ms, err = tcp_ping(host, port, timeout=2.5)
-                results.append((s, ms, err))
+            results = [check(s) for s in servers]
 
             def apply():
                 best = None
-                for s, ms, err in results:
+                for s, ms, err, _note, _udp in results:
                     s["ping_ms"] = ms
                     if ms is not None and (best is None or ms < best[1]):
                         best = (s, ms)
-                self._save_cfg()
-                self._fill_amnezia_table()
-                for s, ms, err in results:
+                bad = []
+                for s, ms, err, note, udp in results:
                     if err:
-                        if err == "DNS":
+                        if udp and err not in ("нет адреса", "модуль проверки не найден"):
+                            s["state"] = ("UDP %s: по TCP не проверяется, на ICMP не ответил "
+                                          "(у VPS это норма)" % note)
+                        elif err == "DNS":
                             s["state"] = "не найден (DNS): проверьте адрес"
                         elif err == "таймаут":
-                            s["state"] = ("порт %s закрыт или сервер молчит"
-                                          % (s.get("port") or 443))
+                            s["state"] = "порт %s закрыт или сервер молчит" % note
                         else:
                             s["state"] = "недоступен: " + err
+                        if not udp:
+                            bad.append(s)
                     elif best and s is best[0]:
                         s["state"] = "★ быстрейший — выбирайте его"
+                    elif udp:
+                        s["state"] = "хост жив (%s), ICMP" % note
                     elif ms is not None and ms < 150:
                         s["state"] = "быстрый"
                     elif ms is not None and ms < 400:
@@ -2724,21 +2678,26 @@ class App(tk.Tk):
                         s["state"] = "медленный"
                 self._save_cfg()
                 self._fill_amnezia_table_norecurse()
+
                 if best:
                     self.amn_status.configure(
-                        text="Готово. Быстрейший сервер: %s — %.0f мс." % (best[0]["host"], best[1]))
+                        text="Готово. Лучший: %s — %.0f мс." % (best[0]["host"], best[1]))
                     self.log("Amnezia: лучший сервер %s — %.0f мс" % (best[0]["host"], best[1]))
-                else:
-                    bad = [s for s, ms, err in results if err]
-                    tip = ""
-                    if bad:
-                        first = bad[0]
-                        tip = (" Первый не ответил: %s. Если сервер жив, укажите "
-                               "правильный порт (для AmneziaWG — 51820/udp, для XRay — 443)."
-                               % first.get("host"))
+                    return
+                udp_servers = [r for r in results if r[4]]
+                if udp_servers:
                     self.amn_status.configure(
-                        text="Ни один сервер не ответил по TCP." + tip)
-                    self.log("Amnezia: ни один сервер не ответил по TCP")
+                        text="Никто не ответил. UDP-серверы (AmneziaWG/WireGuard) по TCP не "
+                             "проверяются — для них важна строка «Порт» из конфига "
+                             "(например, 5375/udp), а не пинг.")
+                    self.log("Amnezia: серверы UDP — пинг по TCP неприменим.")
+                    return
+                tip = ""
+                if bad:
+                    tip = (" Первый не ответил: %s — проверьте адрес и порт "
+                           "(XRay обычно 443, OpenVPN 1194)." % bad[0].get("host"))
+                self.amn_status.configure(text="Ни один сервер не ответил по TCP." + tip)
+                self.log("Amnezia: ни один сервер не ответил")
 
             self.ui(apply)
 

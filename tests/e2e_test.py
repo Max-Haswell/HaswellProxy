@@ -754,6 +754,63 @@ async def main(total=0):
        "свободен->%s, занят->%s, чужая=%s, наша=%s/%s, пара=%s"
        % (was_free, now_busy, err, ours and ours.ours, ours and ours.version, pair))
 
+    # ---- 27. .conf AmneziaWG: настоящий порт, протокол, ICMP-пинг ----
+    af_spec = importlib.util.spec_from_file_location("haswell_af_test",
+                                                     os.path.join(HERE, "amnezia_finder.py"))
+    af = importlib.util.module_from_spec(af_spec)
+    af_spec.loader.exec_module(af)
+    al_spec = importlib.util.spec_from_file_location("haswell_al_test",
+                                                     os.path.join(HERE, "amnezia_lookup.py"))
+    al = importlib.util.module_from_spec(al_spec)
+    al_spec.loader.exec_module(al)
+
+    awg_conf = "\n".join([
+        "[Interface]",
+        "Address = 100.112.143.41/32",
+        "DNS = 100.64.0.1, 8.8.4.4",
+        "PrivateKey = cgKZiLzc0eYVxPIlJGv6BYCB+WSh+0tbkmvmCmFcFx4=",
+        "Jc = 5",
+        "Jmin = 10",
+        "Jmax = 80",
+        "S1 = 29",
+        "H1 = 1",
+        "I1 = <b 0x000100402112a442><r 12>",
+        "[Peer]",
+        "PublicKey = dCtNRb28Iu+YT2OWBnfFQTXJ79C4NhWeQTU5+hV3zG8=",
+        "Endpoint = 37.235.244.229:5375",
+        "PersistentKeepalive = 25-35",
+    ]) + "\n"
+    wg_conf = ("[Interface]\nPrivateKey = abc=\nAddress = 10.0.0.2/32\n[Peer]\n"
+               "PublicKey = xyz=\nEndpoint = vpn.example.com:51820\n")
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        p_awg = os.path.join(tmp, "ch.conf")
+        p_wg = os.path.join(tmp, "wg.conf")
+        with open(p_awg, "w", encoding="utf-8") as f:
+            f.write(awg_conf)
+        with open(p_wg, "w", encoding="utf-8") as f:
+            f.write(wg_conf)
+        srv_awg = af.amnezia_servers_from_conf(af.parse_amnezia_conf(p_awg))
+        srv_wg = af.amnezia_servers_from_conf(af.parse_amnezia_conf(p_wg))
+
+    v6 = af.split_endpoint("[2a01:4f8::1]:51820")
+    ping_ru = al.parse_ping_ms("Ответ от 37.235.244.229: число байт=32 время=42мс TTL=51")
+    ping_en = al.parse_ping_ms("Reply from 1.1.1.1: bytes=32 time=12ms TTL=55")
+    ping_lt = al.parse_ping_ms("Ответ от 1.1.1.1: число байт=32 время<1мс TTL=64")
+    ping_dead = al.parse_ping_ms("Превышен интервал ожидания для запроса.")
+
+    ok("27. .conf AmneziaWG: порт 5375 из Endpoint, протокол awg, ICMP-пинг разобран",
+       srv_awg and srv_awg[0]["host"] == "37.235.244.229" and srv_awg[0]["port"] == 5375
+       and srv_awg[0]["proto"] == "amneziawg"
+       and srv_wg[0]["host"] == "vpn.example.com" and srv_wg[0]["port"] == 51820
+       and srv_wg[0]["proto"] == "wireguard"
+       and v6 == ("2a01:4f8::1", 51820)
+       and ping_ru == 42.0 and ping_en == 12.0 and ping_lt == 1.0 and ping_dead is None,
+       "awg=%s wg=%s v6=%s ping=%s/%s/%s/%s"
+       % (srv_awg[0] if srv_awg else None, srv_wg[0] if srv_wg else None,
+          v6, ping_ru, ping_en, ping_lt, ping_dead))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:
