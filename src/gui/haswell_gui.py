@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import traceback
+import webbrowser
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -383,6 +384,10 @@ class EngineController:
             return
         import asyncio
 
+        # Занятый порт — это не «движок сломался», а «копия уже запущена»
+        # или «порт держит другая программа»: проверяем заранее и говорим понятно.
+        ENGINE.check_ports(self.cfg)
+
         self.loop = asyncio.new_event_loop()
         ready = threading.Event()
         err_box = {}
@@ -393,6 +398,9 @@ class EngineController:
                 self.loop.run_until_complete(self._boot())
                 ready.set()
                 self.loop.run_forever()
+            except ENGINE.PortBusy as e:
+                err_box["port_busy"] = e
+                ready.set()
             except Exception:
                 err_box["error"] = traceback.format_exc()
                 ready.set()
@@ -405,6 +413,8 @@ class EngineController:
         self.thread = threading.Thread(target=runner, daemon=True, name="haswell-engine")
         self.thread.start()
         ready.wait(15)
+        if "port_busy" in err_box:
+            raise err_box["port_busy"]
         if "error" in err_box:
             raise RuntimeError(err_box["error"])
         self.running = True
@@ -435,10 +445,17 @@ class EngineController:
         self.dispatcher = ENGINE.Dispatcher(cfg, self.proxies + self.servers, self.cache, {})
 
         h = cfg["listen_host"]
-        self.srv = await asyncio.start_server(self.dispatcher.handle_connect, h, cfg["proxy_port"],
-                                              limit=65536)
-        self.admin = await asyncio.start_server(
-            ENGINE.make_admin_app(cfg, self.dispatcher, self.cache), h, cfg["admin_port"], limit=65536)
+        try:
+            self.srv = await asyncio.start_server(self.dispatcher.handle_connect, h,
+                                                  cfg["proxy_port"], limit=65536)
+        except OSError as e:
+            raise ENGINE.PortBusy(cfg["proxy_port"], ours=bool(ENGINE.admin_status(cfg["admin_port"]))) from e
+        try:
+            self.admin = await asyncio.start_server(
+                ENGINE.make_admin_app(cfg, self.dispatcher, self.cache), h, cfg["admin_port"],
+                limit=65536)
+        except OSError as e:
+            raise ENGINE.PortBusy(cfg["admin_port"]) from e
         self.reval_task = asyncio.create_task(ENGINE.revalidator(self.dispatcher, self.cache))
         self.proxy_test_task = asyncio.create_task(self._background_proxy_tests())
         asyncio.create_task(self.srv.serve_forever())
@@ -830,14 +847,73 @@ class App(tk.Tk):
             self.log("Не удалось заполнить таблицу Amnezia: %s" % e)
 
     def _autostart(self):
+        self._start_engine()
+
+    def _start_engine(self):
+        """Запустить движок; занятый порт объяснить по-человечески, без трейсбека."""
         try:
             self.engine.start()
-            self.log("Движок запущен на %s:%d" % (self.cfg["listen_host"], self.cfg["proxy_port"]))
-            self.log("Админка: http://127.0.0.1:%d/status" % self.cfg["admin_port"])
-            self._update_status_badges()
+        except ENGINE.PortBusy as e:
+            return self._on_port_busy(e)
         except Exception as e:
             self.log("ОШИБКА запуска движка: %s" % e)
             messagebox.showerror("HaswellProxy", "Не удалось запустить движок:\n%s" % e)
+            return False
+
+        self.log("Движок запущен на %s:%d" % (self.cfg["listen_host"], self.cfg["proxy_port"]))
+        self.log("Админка: http://127.0.0.1:%d/status" % self.cfg["admin_port"])
+        self._update_status_badges()
+        return True
+
+    def _on_port_busy(self, e):
+        """Порт занят: либо наша вторая копия, либо чужая программа."""
+        if e.ours:
+            have = (" версии v%s" % e.version) if e.version else ""
+            self.log("Движок не запущен: порт %d уже держит HaswellProxy%s." % (e.port, have))
+            open_status = messagebox.askyesno(
+                "HaswellProxy уже запущен",
+                "HaswellProxy уже работает%s — порт %d занят этой копией.\n\n"
+                "Второй раз запускать движок не нужно: обе копии писали бы в один порт.\n\n"
+                "Открыть страницу статуса уже запущенной копии?" % (have, e.port))
+            if open_status:
+                webbrowser.open("http://127.0.0.1:%d/status" % self.cfg["admin_port"])
+            self.log("Закройте лишнюю копию: крестик окна, значок в трее "
+                     "или Диспетчер задач → HaswellProxy.exe.")
+            return False
+
+        pair = ENGINE.find_free_ports(self.cfg["proxy_port"], self.cfg["admin_port"])
+        if not pair:
+            self.log("Порты заняты чужими программами: %s." % e)
+            messagebox.showerror(
+                "HaswellProxy",
+                "Порт %d занят другой программой, и свободных портов рядом нет.\n\n"
+                "Освободите порт (закройте программу) или задайте другие порты "
+                "в HaswellProxy.json → \"proxy_port\" и \"admin_port\"." % e.port)
+            return False
+
+        new_proxy, new_admin = pair
+        take = messagebox.askyesno(
+            "Порт занят",
+            "Порт %d занят другой программой.\n\n"
+            "Взять свободные порты: %d для прокси и %d для админки?\n\n"
+            "Адреса PAC и настройки браузера поменяются на новый порт — "
+            "программа покажет их в «Главной»." % (e.port, new_proxy, new_admin))
+        if not take:
+            self.log("Запуск отменён: порт %d занят. Освободите его или смените порты." % e.port)
+            return False
+
+        self.cfg["proxy_port"], self.cfg["admin_port"] = new_proxy, new_admin
+        self._save_cfg()
+        self.log("Порты сменены: прокси %d, админка %d." % (new_proxy, new_admin))
+        try:
+            self.engine.start()
+        except Exception as err:
+            self.log("ОШИБКА запуска движка: %s" % err)
+            messagebox.showerror("HaswellProxy", "Не удалось запустить движок:\n%s" % err)
+            return False
+        self.log("Движок запущен на %s:%d" % (self.cfg["listen_host"], new_proxy))
+        self._update_status_badges()
+        return True
 
     # ---------------- построение интерфейса ----------------
     def _build(self):
@@ -2204,13 +2280,9 @@ class App(tk.Tk):
                 self.btn_power.configure(text="▶ Запустить")
             self.log("Движок остановлен.")
         else:
-            try:
-                self.engine.start()
-                if hasattr(self, "btn_power"):
-                    self.btn_power.configure(text="■ Остановить")
-                self.log("Движок запущен.")
-            except Exception as e:
-                messagebox.showerror("HaswellProxy", "Не удалось запустить:\n%s" % e)
+            started = self._start_engine()
+            if started and hasattr(self, "btn_power"):
+                self.btn_power.configure(text="■ Остановить")
         self._update_status_badges()
 
     def _update_status_badges(self):

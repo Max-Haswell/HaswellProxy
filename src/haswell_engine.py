@@ -62,6 +62,93 @@ except Exception:
     IS_WIN = False
 
 VERSION = "4.0.0"
+
+
+# ============================================================================
+# ПОРТЫ: заняты ли и кем
+# ============================================================================
+
+class PortBusy(RuntimeError):
+    """Порт уже занят: либо другая копия HaswellProxy, либо чужой процесс."""
+
+    def __init__(self, port, ours=False, version=None):
+        self.port = int(port)
+        self.ours = bool(ours)
+        self.version = version
+        if ours:
+            text = "порт %d уже держит другая копия HaswellProxy%s" % (
+                self.port, (" v%s" % version) if version else "")
+        else:
+            text = "порт %d занят другой программой" % self.port
+        RuntimeError.__init__(self, text)
+
+
+def port_is_free(port, host="127.0.0.1"):
+    """Можно ли сесть на порт: пробуем занять и сразу отпускаем."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            # На Windows без этого bind может «пройти» поверх чужого слушателя.
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except (AttributeError, OSError):
+                pass
+        sock.bind((host, int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def admin_status(admin_port, timeout=1.5):
+    """Ответ /status.json, если на порту админки работает наша копия (иначе None)."""
+    import urllib.request
+    try:
+        url = "http://127.0.0.1:%d/status.json" % int(admin_port)
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def find_free_ports(proxy_port, admin_port, tries=40):
+    """
+    Первая пара свободных портов для прокси и админки.
+
+    Оба сдвигаются одинаково, чтобы разница admin−proxy (и адреса PAC,
+    которые считаются от admin_port) осталась прежней.
+    """
+    start_p, start_a = int(proxy_port), int(admin_port)
+    for delta in range(int(tries)):
+        p, a = start_p + delta, start_a + delta
+        if p == a:
+            continue
+        if port_is_free(p) and port_is_free(a):
+            return p, a
+    return None
+
+
+def check_ports(cfg):
+    """
+    Проверить порты перед запуском.
+
+    Если заняты — бросить PortBusy с пометкой, наша это копия (на порту админки
+    отвечает /status.json) или чужой процесс.
+    """
+    proxy_port, admin_port = int(cfg["proxy_port"]), int(cfg["admin_port"])
+    busy = [p for p in (proxy_port, admin_port) if not port_is_free(p)]
+    if not busy:
+        return None
+    st = admin_status(admin_port)
+    if st is not None:
+        raise PortBusy(busy[0], ours=True, version=st.get("version"))
+    raise PortBusy(busy[0])
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HERE, "haswellproxy.json")
 
@@ -1376,10 +1463,25 @@ async def amain(args):
         log("Пул прокси пуст — работаю только в режимах «напрямую» и «обход DPI».")
         log("Добавить прокси: %s → \"proxies\"." % CONFIG_PATH)
 
-    srv = await asyncio.start_server(
-        dispatcher.handle_connect, cfg["listen_host"], cfg["proxy_port"], limit=65536)
-    adm = await asyncio.start_server(
-        make_admin_app(cfg, dispatcher, cache), cfg["listen_host"], cfg["admin_port"], limit=65536)
+    try:
+        check_ports(cfg)
+    except PortBusy as e:
+        log("Не запускаюсь: %s." % e)
+        log("Скорее всего, HaswellProxy уже работает. Откройте http://127.0.0.1:%d/status "
+            "или закройте прежнюю копию." % cfg["admin_port"])
+        log("Другие порты: в HaswellProxy.json → \"proxy_port\" и \"admin_port\".")
+        return 2
+
+    try:
+        srv = await asyncio.start_server(
+            dispatcher.handle_connect, cfg["listen_host"], cfg["proxy_port"], limit=65536)
+        adm = await asyncio.start_server(
+            make_admin_app(cfg, dispatcher, cache), cfg["listen_host"], cfg["admin_port"],
+            limit=65536)
+    except OSError as e:
+        log("Не удалось занять порты (%s)." % e)
+        log("Проверьте, не запущена ли уже другая копия HaswellProxy.")
+        return 2
 
     log("Диспетчер: http://%s:%d · админка: http://127.0.0.1:%d/status"
         % (cfg["listen_host"], cfg["proxy_port"], cfg["admin_port"]))

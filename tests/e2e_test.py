@@ -701,6 +701,59 @@ async def main(total=0):
        and abs(score - 255.0) < 1,
        "лучший=%s, порядок=%s, цена дырявого=%.0f" % (best_name, ", ".join(order), score))
 
+    # ---- 26. занятый порт: понятная ошибка, а не трейсбек ----
+    import socket as _sock
+    import threading as _thr
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    probe = _sock.socket()
+    probe.bind(("127.0.0.1", 0))
+    free_port = probe.getsockname()[1]
+    probe.close()
+    was_free = ph.port_is_free(free_port)
+
+    holder = _sock.socket()
+    holder.bind(("127.0.0.1", free_port))
+    holder.listen(1)
+    now_busy = ph.port_is_free(free_port)
+    try:
+        ph.check_ports({"proxy_port": free_port, "admin_port": free_port + 7})
+        err = None
+    except ph.PortBusy as e:
+        err = e
+    holder.close()
+
+    class _OurCopy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"version": "9.9.9"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _OurCopy)
+    a_port = srv.server_address[1]
+    _thr.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ph.check_ports({"proxy_port": free_port, "admin_port": a_port})
+        ours = None
+    except ph.PortBusy as e:
+        ours = e
+    srv.shutdown()
+
+    pair = ph.find_free_ports(free_port, free_port + 7)
+    ok("26. занятый порт: «другая копия» и свободные порты вместо трейсбека",
+       was_free and not now_busy and err is not None and not err.ours
+       and ours is not None and ours.ours and ours.version == "9.9.9"
+       and pair and (pair[0] - free_port) == (pair[1] - (free_port + 7))
+       and ph.port_is_free(pair[0]) and ph.port_is_free(pair[1]),
+       "свободен->%s, занят->%s, чужая=%s, наша=%s/%s, пара=%s"
+       % (was_free, now_busy, err, ours and ours.ours, ours and ours.version, pair))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:
