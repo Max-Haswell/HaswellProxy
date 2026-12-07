@@ -824,7 +824,8 @@ class RelayServer:
             "lan_ip": get_lan_ip(),
             "socks_port": int(self.relay.get("socks_port", 10808)),
             "http_port": int(self.relay.get("http_port", 10809)),
-            "upstreams": [{"label": u.label, "ok": u.ok,
+            "upstreams": [{"label": u.label, "ok": u.ok, "type": u.type,
+                           "host": u.host, "port": u.port, "err": u.last_err,
                            "ping": round(statistics.median(u.pings), 1) if u.pings else None}
                           for u in self.ups],
         }
@@ -833,3 +834,94 @@ class RelayServer:
 if __name__ == "__main__":
     print("LAN IP:", get_lan_ip())
     print("Этот модуль встраивается в HaswellProxy, отдельный запуск не нужен.")
+
+
+# ============================================================================
+# САМОПРОВЕРКА
+# ============================================================================
+
+def socks5_selfcheck(host, port, target_host="example.com", target_port=443,
+                     username="", password="", timeout=4.0):
+    """
+    Проверка «от клиента»: SOCKS5-рукопожатие и CONNECT до example.com.
+
+    Возвращает (ok, ms, err). Именно так ведёт себя Telegram: если тут
+    получается, значит прокси живой и путь до интернета через него есть.
+    """
+    import socket as _socket
+    import time as _time
+    t0 = _time.perf_counter()
+    sock = None
+    try:
+        sock = _socket.create_connection((host, int(port)), timeout=timeout)
+        sock.settimeout(timeout)
+        methods = b"\x00\x02" if username else b"\x00"
+        sock.sendall(b"\x05" + bytes([len(methods)]) + methods)
+        resp = sock.recv(2)
+        if len(resp) != 2 or resp[0] != 5:
+            return False, None, "не SOCKS5"
+        if resp[1] == 0x02:
+            u, p = username.encode(), password.encode()
+            sock.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
+            auth = sock.recv(2)
+            if auth != b"\x01\x00":
+                return False, None, "неверный логин/пароль"
+        elif resp[1] != 0x00:
+            return False, None, "сервер не принял способ входа"
+        th = target_host.encode()
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(th)]) + th
+                     + int(target_port).to_bytes(2, "big"))
+        ans = sock.recv(4)
+        if len(ans) < 4 or ans[1] != 0x00:
+            code = ans[1] if len(ans) > 1 else "?"
+            return False, None, "CONNECT отклонён (код %s)" % code
+        ms = (_time.perf_counter() - t0) * 1000
+        return True, ms, None
+    except _socket.timeout:
+        return False, None, "таймаут"
+    except OSError as e:
+        return False, None, str(e)
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def http_selfcheck(host, port, target_host="example.com", target_port=443,
+                   username="", password="", timeout=4.0):
+    """То же для HTTP-прокси: CONNECT до example.com. (ok, ms, err)."""
+    import base64 as _b64
+    import socket as _socket
+    import time as _time
+    t0 = _time.perf_counter()
+    sock = None
+    try:
+        sock = _socket.create_connection((host, int(port)), timeout=timeout)
+        sock.settimeout(timeout)
+        head = ("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n"
+                % (target_host, target_port, target_host, target_port))
+        if username:
+            token = _b64.b64encode(("%s:%s" % (username, password)).encode()).decode()
+            head += "Proxy-Authorization: Basic %s\r\n" % token
+        sock.sendall((head + "\r\n").encode())
+        line = b""
+        while b"\r\n" not in line and len(line) < 200:
+            chunk = sock.recv(1)
+            if not chunk:
+                break
+            line += chunk
+        if b" 200" in line or b" 2" in line[:12]:
+            return True, (_time.perf_counter() - t0) * 1000, None
+        if b" 407" in line:
+            return False, None, "требует логин/пароль"
+        return False, None, line.decode("latin-1").strip()[:60] or "нет ответа"
+    except _socket.timeout:
+        return False, None, "таймаут"
+    except OSError as e:
+        return False, None, str(e)
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass

@@ -891,6 +891,36 @@ async def main(total=0):
        "summary=%s resolve_ip=%s resolve_empty=%r"
        % (summary, geo.resolve("37.235.244.229"), geo.resolve("")))
 
+    # ---- 30. самопроверка прокси и правило «только SOCKS-выходы» ----
+    relay_cfg2 = {"relay": {"username": "u1", "password": "p1", "socks_port": 0,
+                            "http_port": 0},
+                  "amnezia_servers": [
+                      {"host": "10.0.0.1", "proto": "amneziawg"},
+                      {"host": "10.0.0.2", "proto": "amneziawg", "socks_port": 1080},
+                  ]}
+    ups2 = rel.build_upstreams(relay_cfg2)
+    srv2 = rel.RelayServer(relay_cfg2, lambda *a: None)
+
+    async def _http_selfcheck():
+        server = await asyncio.start_server(srv2.http_client, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        got = await asyncio.to_thread(rel.http_selfcheck, "127.0.0.1", port,
+                                      "example.com", 443, "u1", "p1", 3.0)
+        noserver = await asyncio.to_thread(rel.http_selfcheck, "127.0.0.1", port,
+                                           "example.com", 443, "u1", "bad", 3.0)
+        server.close()
+        await server.wait_closed()
+        return got, noserver
+
+    http_good, http_bad = await _http_selfcheck()
+    dead = rel.socks5_selfcheck("127.0.0.1", 1, timeout=1.0)
+    ok("30. самопроверка прокси: 407 без пароля и только SOCKS-выходы в списке",
+       len(ups2) == 1 and ups2[0].host == "10.0.0.2"
+       and http_bad[2] == "требует логин/пароль"
+       and http_good[0] is False and dead[0] is False,
+       "выходы=%d (%s), http_good=%s, http_bad=%s, dead=%s"
+       % (len(ups2), ups2[0].label if ups2 else "-", http_good, http_bad, dead))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

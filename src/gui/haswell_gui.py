@@ -1068,11 +1068,11 @@ class App(tk.Tk):
                    "Зелёные — рабочие и быстрые.")
         tbl.pack(fill="both", expand=True, padx=12, pady=(0, 8))
         self.tree_amn = self._make_tree(tbl.body, ("label", "proto", "country", "ping", "state"),
-                                        {"label": ("Сервер", 250, "w"),
-                                         "proto": ("Протокол", 100, "w"),
-                                         "country": ("Страна", 210, "w"),
+                                        {"label": ("Сервер", 270, "w"),
+                                         "proto": ("Протокол", 105, "w"),
+                                         "country": ("Страна", 205, "w"),
                                          "ping": ("Пинг (мс)", 90, "e"),
-                                         "state": ("Статус", 230, "w")}, height=9)
+                                         "state": ("Статус", 390, "w")}, height=9)
         self.tree_amn.master.pack(fill="both", expand=True)
 
         btns = tk.Frame(tbl.body, bg=C.bg2)
@@ -1118,8 +1118,8 @@ class App(tk.Tk):
                 added = 0
                 for s in servers:
                     if (s["host"], s["port"]) not in known:
-                        s.setdefault("socks_port", 1080)
                         s["enabled"] = True
+                        s.setdefault("use_in_relay", True)
                         self.cfg["amnezia_servers"].append(s)
                         added += 1
                 self._save_cfg()
@@ -1650,8 +1650,17 @@ class App(tk.Tk):
         br.pack(fill="x", pady=(8, 0))
         ttk.Button(br, text="Обновить выходы", style="Small.TButton",
                    command=self._refresh_relay_upstreams).pack(side="left")
+        ttk.Button(br, text="＋ SOCKS-выход", style="Small.TButton",
+                   command=self._add_socks_upstream).pack(side="left", padx=8)
         ttk.Button(br, text="Добавить серверы Amnezia", style="Small.TButton",
-                   command=self._relay_from_amnezia).pack(side="left", padx=8)
+                   command=self._relay_from_amnezia).pack(side="left")
+        ttk.Button(br, text="Проверить прокси", style="Accent2.TButton",
+                   command=self._relay_selftest).pack(side="left", padx=8)
+
+        self.lbl_relay_up_hint = tk.Label(up.body, text="", bg=C.bg2, fg=C.tx2,
+                                          font=("Segoe UI", 9), anchor="w", justify="left",
+                                          wraplength=900)
+        self.lbl_relay_up_hint.pack(fill="x", pady=(8, 0))
 
         how = Card(body, "Пошаговая инструкция",
                    "выберите «где телефон» и «что настраиваем» — текст, адрес и порт "
@@ -1785,26 +1794,42 @@ class App(tk.Tk):
                 ("mute", "Готовая ссылка — откройте её на телефоне, Telegram сам добавит прокси:"),
                 ("mono", SHARE.tg_link(addr, socks, login, password) if SHARE else
                  "tg://socks?server=%s&port=%d" % (addr, socks)),
+                ("", ""),
+                ("step", "Если Telegram пишет «не удалось подключиться»:"),
+                ("mute", "  • общий прокси должен быть запущен (кнопка ▶ сверху);"),
+                ("mute", "  • в таблице «Выходы» должен быть хотя бы один «жив» — "
+                         "без SOCKS-выхода прокси некуда идти;"),
+                ("mute", "  • если задан логин и пароль — введите их в Telegram;"),
+                ("mute", "  • дома адрес — %s, извне — внешний IP и проброс портов."
+                         % self.lan_ip),
+                ("mute", "  Кнопка «Проверить прокси» ниже покажет, что именно не так."),
             ]
         elif kind == "wa":
             blocks += [
-                ("h", "WhatsApp через HTTP-прокси"),
-                ("mute", "WhatsApp не умеет SOCKS5, ему нужен HTTP (CONNECT). "
-                         "Порт медиа отдельный не нужен: фото, видео и звонки идут "
-                         "через тот же %d." % http),
-                ("step", "Вариант A — системный прокси Android:"),
+                ("h", "WhatsApp: как это работает на самом деле"),
+                ("warn", "Встроенный прокси WhatsApp — НЕ HTTP и НЕ SOCKS5. Это отдельный "
+                         "TCP-прокси (как HAProxy) с полями «Адрес», «Порт чата», "
+                         "«Порт медиа» и «TLS». Наш общий прокси в эти поля вписывать "
+                         "бесполезно — соединения не будет."),
+                ("mute", "Отсюда и 7777: это порт медиа по умолчанию у таких "
+                         "WhatsApp-прокси (чат обычно 443/5222/8443, медиа 587 или 7777). "
+                         "К нашему прокси это отношения не имеет."),
+                ("step", "Вариант 1 — системный прокси Android (работает с нашим прокси):"),
                 ("mute", "  Wi-Fi → нужная сеть → «Изменить» → Дополнительно → Прокси → Вручную"),
                 ("mono", "   Host: %s" % addr),
-                ("mono", "   Port: %d" % http),
-                ("step", "Вариант B — сам WhatsApp (в новых версиях):"),
-                ("mute", "  Настройки → Хранилище и данные → Прокси → Использовать прокси"),
-                ("mono", "   Сервер: %s   Порт: %d" % (addr, http)),
-                ("step", "Вариант C — обёртка, если в WhatsApp нет поля прокси:"),
+                ("mono", "   Port: %d   (HTTP)" % http),
+                ("step", "Вариант 2 — обёртка, которая умеет SOCKS5/HTTP:"),
                 ("mute", "  Every Proxy (F-Droid), Postern или NetGuard (premium): "
-                         "тот же адрес и порт %d, тип HTTP/HTTPS." % http),
+                         "адрес %s, SOCKS5 %d или HTTP %d." % (addr, socks, http)),
+                ("step", "Вариант 3 — свой WhatsApp-прокси на VPS (wa-proxy):"),
+                ("mute", "  Тогда в WhatsApp: адрес сервера, порт чата 443 (или 5222/8443), "
+                         "порт медиа 7777 (или 587), TLS — включить. Эти значения даёт "
+                         "владелец такого прокси, а не HaswellProxy."),
                 ("", ""),
-                ("warn", "Если WhatsApp пишет «не удалось подключиться» — проверьте, что "
-                         "общий прокси запущен, и (для мобильной сети) проброшены порты."),
+                ("mute", "Со встроенным прокси WhatsApp звонки не работают — это ограничение "
+                         "самого WhatsApp, а не нашей программы."),
+                ("warn", "Если текст уходит, а фото/видео висят — проблема в медиа-порте "
+                         "или firewall сервера WhatsApp-прокси (587/7777), не в 10809."),
             ]
         elif kind == "system":
             blocks += [
@@ -2118,13 +2143,246 @@ class App(tk.Tk):
                  % (st["lan_ip"], st["socks_port"], st["lan_ip"], st["http_port"], st["conns"]))
         self.after(3000, self._relay_tick)
 
-    def _fill_relay_upstreams(self, ups):
+    def _fill_relay_upstreams(self, ups=None):
+        """Выходы: жив / лежит (с причиной) / нет SOCKS-порта у сервера Amnezia."""
+        if ups is None:
+            try:
+                ups = self._relay_server.stats()["upstreams"] if self._relay_server else []
+            except Exception:
+                ups = []
+        self._last_relay_ups = ups or []
         self.tree_relay_up.delete(*self.tree_relay_up.get_children())
-        for u in ups:
-            ping = "—" if u["ping"] is None else "%.0f" % u["ping"]
+
+        for u in self._last_relay_ups:
+            ping = "—" if u.get("ping") is None else "%.0f" % u["ping"]
+            if u.get("ok"):
+                state, tag = "жив", "good"
+            else:
+                state = "лежит: %s" % (u.get("err") or "нет ответа")
+                state, tag = state[:64], "bad"
             self.tree_relay_up.insert("", "end",
-                                      values=(u["label"], "жив" if u["ok"] else "лежит", ping),
-                                      tags=("good" if u["ok"] else "bad",))
+                                      values=(u.get("label"), state, ping), tags=(tag,))
+
+        # Серверы Amnezia без SOCKS-порта: туннель есть, а прокси-выхода нет.
+        used = {(u.get("host"), int(u.get("port") or 0)) for u in self._last_relay_ups}
+        for srv in self.cfg.get("amnezia_servers") or []:
+            if not srv.get("use_in_relay", True):
+                continue
+            host, sport = srv.get("host"), srv.get("socks_port")
+            if not host or (sport and (host, int(sport)) in used):
+                continue
+            if sport:
+                continue          # порт задан: строка выхода уже есть (жив или лежит)
+            ping = "%.0f" % srv["ping_ms"] if srv.get("ping_ms") else "—"
+            self.tree_relay_up.insert(
+                "", "end",
+                values=("Amnezia: %s" % (srv.get("label") or host),
+                        "нет SOCKS-порта: нужен socks5 на сервере", ping),
+                tags=("warn",))
+        self._relay_up_hint()
+
+    def _relay_up_hint(self):
+        alive = [u for u in getattr(self, "_last_relay_ups", []) if u.get("ok")]
+        lbl = getattr(self, "lbl_relay_up_hint", None)
+        if lbl is None:
+            return
+        if alive:
+            lbl.configure(
+                text="Живых выходов: %d. Трафик телефона уйдёт только через них — "
+                     "прямого выхода нет." % len(alive), fg=C.tx2)
+            return
+        lbl.configure(
+            text="Выходов нет — общий прокси не запустится. AmneziaWG/WireGuard дают "
+                 "туннель, но не SOCKS: поднимите socks5 на VPS (microsocks, 3x-ui, "
+                 "ssh -D 1080), откройте порт и добавьте его кнопкой «＋ SOCKS-выход».",
+            fg=C.bad)
+
+    def _add_socks_upstream(self):
+        """SOCKS5-выход вручную: AmneziaWG даёт туннель, но не SOCKS."""
+        win = tk.Toplevel(self)
+        win.title("Добавить SOCKS-выход")
+        win.configure(bg=C.bg0)
+        win.geometry("620x400")
+        win.transient(self)
+
+        tk.Label(win, text="SOCKS5 на вашем сервере", bg=C.bg0, fg=C.tx0,
+                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(win, text="AmneziaWG/WireGuard — это туннель, а не SOCKS. Чтобы телефон ходил "
+                           "через ваш сервер, на нём должен быть поднят socks5: microsocks, "
+                           "3x-ui или «ssh -D 1080». Порт откройте в firewall сервера.",
+                 bg=C.bg0, fg=C.tx2, font=("Segoe UI", 9), anchor="w",
+                 wraplength=580, justify="left").pack(fill="x", padx=18)
+
+        form = tk.Frame(win, bg=C.bg0)
+        form.pack(fill="x", padx=18, pady=(12, 0))
+
+        def field(row, label, width=22, show=""):
+            tk.Label(form, text=label, bg=C.bg0, fg=C.tx1, anchor="w",
+                     font=("Segoe UI", 9)).grid(row=row, column=0, sticky="w", pady=4)
+            ent = ttk.Entry(form, width=width, show=show, font=("Consolas", 10))
+            ent.grid(row=row, column=1, sticky="w", padx=8, pady=4)
+            return ent
+
+        e_host = field(0, "Сервер (IP или домен)")
+        e_port = field(1, "Порт SOCKS5", width=8)
+        e_port.insert(0, "1080")
+        e_user = field(2, "Логин (не обязательно)")
+        e_pass = field(3, "Пароль (не обязательно)", show="•")
+
+        lbl_err = tk.Label(win, text="", bg=C.bg0, fg=C.bad, font=("Segoe UI", 9),
+                           anchor="w", wraplength=580, justify="left")
+        lbl_err.pack(fill="x", padx=18, pady=(8, 0))
+
+        btns = tk.Frame(win, bg=C.bg0)
+        btns.pack(fill="x", padx=18, pady=(10, 16), side="bottom")
+
+        def do_add():
+            host = e_host.get().strip()
+            port = e_port.get().strip()
+            user = e_user.get().strip()
+            pwd = e_pass.get().strip()
+            if not host or not port.isdigit():
+                lbl_err.configure(text="Укажите адрес и номер порта SOCKS5.")
+                return
+            lbl_err.configure(text="Проверяю %s:%s…" % (host, port), fg=C.tx2)
+
+            def work():
+                ok_flag, ms, err = (False, None, "модуль relay не найден")
+                if RELAY:
+                    ok_flag, ms, err = RELAY.socks5_selfcheck(
+                        host, int(port), username=user, password=pwd, timeout=4.0)
+                if ok_flag:
+                    self.ui(lambda: finish(True, ms, None))
+                else:
+                    self.ui(lambda: finish(False, None, err))
+
+            def finish(ok_flag, ms, err):
+                if not ok_flag:
+                    lbl_err.configure(
+                        text="Не получилось: %s.\nПроверьте, что socks5 слушает 0.0.0.0, "
+                             "порт открыт в firewall сервера и логин/пароль верные." % err,
+                        fg=C.bad)
+                    return
+                relay = self.cfg.setdefault("relay", {})
+                ups = relay.setdefault("upstreams", [])
+                if any(u.get("host") == host and int(u.get("port") or 0) == int(port) for u in ups):
+                    lbl_err.configure(text="Такой выход уже есть в списке.", fg=C.warn)
+                    return
+                ups.append({"type": "socks5", "host": host, "port": int(port),
+                            "username": user, "password": pwd})
+                self._save_cfg()
+                self.log("Общий прокси: добавлен SOCKS-выход %s:%s (%.0f мс)" % (host, port, ms))
+                win.destroy()
+                self._refresh_relay_upstreams()
+                messagebox.showinfo(
+                    "SOCKS-выход добавлен",
+                    "Выход %s:%s работает (%.0f мс до example.com).\n\n"
+                    "Теперь нажмите «▶ Запустить общий прокси»." % (host, port, ms))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(btns, text="Проверить и добавить", style="Accent.TButton",
+                   command=do_add).pack(side="left")
+        ttk.Button(btns, text="Отмена", command=win.destroy).pack(side="left", padx=8)
+        e_host.focus_set()
+
+    def _relay_selftest(self):
+        """Проверка: работает ли прокси локально и виден ли он извне."""
+        socks, http = self.relay_socks_port, self.relay_http_port
+        running = bool(self._relay_thread and self._relay_thread.is_alive())
+        relay_cfg = self.cfg.get("relay") or {}
+        user = str(relay_cfg.get("username") or "")
+        pwd = str(relay_cfg.get("password") or "")
+        lan, pub = self.lan_ip, self._public_ip()
+        alive = [u for u in getattr(self, "_last_relay_ups", []) if u.get("ok")]
+
+        if not RELAY:
+            messagebox.showinfo("HaswellProxy", "Модуль relay_proxy.py не найден.")
+            return
+        if not running:
+            messagebox.showinfo(
+                "Проверка прокси",
+                "Общий прокси не запущен.\n\nНажмите «▶ Запустить общий прокси» и повторите "
+                "проверку — иначе подключаться просто некуда.")
+            return
+
+        self.log("Проверяю общий прокси: локально и через внешний IP…")
+        self.lbl_relay_status.configure(text="Проверяю прокси…", fg=C.tx1)
+
+        def work():
+            res = {}
+            res["socks"] = RELAY.socks5_selfcheck(lan, socks, username=user, password=pwd)
+            res["http"] = RELAY.http_selfcheck(lan, http, username=user, password=pwd)
+            res["wan"] = (None, None, "внешний IP не определён")
+            if pub:
+                res["wan"] = RELAY.socks5_selfcheck(pub, socks, username=user,
+                                                    password=pwd, timeout=3.0)
+            res["upnp"] = None
+            if PORTFWD and hasattr(PORTFWD, "has_upnp"):
+                try:
+                    res["upnp"] = bool(PORTFWD.has_upnp())
+                except Exception:
+                    res["upnp"] = None
+            self.ui(lambda: self._relay_selftest_done(res, alive, pub))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _relay_selftest_done(self, res, alive, pub):
+        socks_ok, socks_ms, socks_err = res["socks"]
+        http_ok, http_ms, http_err = res["http"]
+        wan_ok, wan_ms, wan_err = res["wan"]
+
+        def line(name, ok, ms, err=""):
+            if ok:
+                return "  ✓ %s: работает, %.0f мс" % (name, ms)
+            return "  ✗ %s: %s" % (name, err or "нет ответа")
+
+        lines = ["ПРОВЕРКА ОБЩЕГО ПРОКСИ", ""]
+        lines.append("Запущен: да, SOCKS5 %s:%d, HTTP %s:%d" % (self.lan_ip, self.relay_socks_port,
+                                                               self.lan_ip,
+                                                               self.relay_http_port))
+        lines.append("Выходов живых: %d" % len(alive))
+        lines.append("")
+        lines.append("1) Телефон в той же сети — SOCKS5 (Telegram)")
+        lines.append(line("  локально", socks_ok, socks_ms, socks_err))
+        lines.append("2) Телефон в той же сети — HTTP (WhatsApp/браузер)")
+        lines.append(line("  локально", http_ok, http_ms, http_err))
+        lines.append("3) Извне по внешнему IP (%s)" % (pub or "не определён"))
+        if not pub:
+            lines.append("  ? внешний IP не определён — нажмите «Определить»")
+        elif wan_ok:
+            lines.append("  ✓ отвечает, %.0f мс — прокси реально доступен из интернета" % wan_ms)
+        else:
+            lines.append("  ? не ответил: %s" % (wan_err or "таймаут"))
+            lines.append("    Это может быть и норма: многие роутеры не умеют «шпильку»")
+            lines.append("    (подключение к своему внешнему IP изнутри). Точная проверка —")
+            lines.append("    с телефона в мобильной сети (Wi-Fi выключить).")
+        if res.get("upnp") is True:
+            lines.append("UPnP на роутере: найден — порты можно пробросить кнопкой")
+        elif res.get("upnp") is False:
+            lines.append("UPnP на роутере: не найден — проброс только вручную")
+
+        lines.append("")
+        if alive and socks_ok and http_ok:
+            lines.append("ВЫВОД: прокси работает, телефон в домашней сети подключится.")
+            if pub and wan_ok:
+                lines.append("Доступен и извне по %s — можно пользоваться в мобильной сети." % pub)
+            else:
+                lines.append("Извне пока не подтверждено: пробросьте TCP %d и %d (+UDP %d) "
+                             "на %s." % (self.relay_socks_port, self.relay_http_port,
+                                         self.relay_socks_port, self.lan_ip))
+        elif not alive:
+            lines.append("ВЫВОД: выходов нет. SOCKS5 %s:%d отвечает, но ему некуда идти — "
+                         "добавьте SOCKS-выход («＋ SOCKS-выход»)."
+                         % (self.lan_ip, self.relay_socks_port))
+        else:
+            lines.append("ВЫВОД: локально прокси не отвечает — проверьте, что он запущен "
+                         "и логин/пароль совпадают с тем, что вводите в телефоне.")
+
+        text = "\n".join(lines)
+        self.log(text.replace("\n", " | "))
+        messagebox.showinfo("Проверка общего прокси", text)
+        self._relay_tick()
 
     def _refresh_relay_upstreams(self):
         if not (self._relay_server and self._relay_loop):
@@ -2159,6 +2417,13 @@ class App(tk.Tk):
         self._save_cfg()
         self.log("Общий прокси: добавлено %d серверов Amnezia в выходы" % added)
         self._refresh_relay_upstreams()
+        if not added:
+            messagebox.showinfo(
+                "Нет SOCKS-выходов",
+                "У серверов Amnezia не указан SOCKS-порт, поэтому выходами они стать не могут: "
+                "AmneziaWG/WireGuard — это туннель, а не SOCKS.\n\n"
+                "Поднимите на сервере socks5 (microsocks, 3x-ui, «ssh -D 1080»), откройте порт "
+                "и добавьте его кнопкой «＋ SOCKS-выход».")
 
     def _copy_relay_addresses(self):
         text = "SOCKS5: %s:%d | HTTP: %s:%d" % (
@@ -2741,7 +3006,7 @@ class App(tk.Tk):
                     updated += 1
                 continue
             s["enabled"] = True
-            s["socks_port"] = s.get("socks_port", 1080)
+            s.setdefault("use_in_relay", True)
             self.cfg["amnezia_servers"].append(s)
             by_host[s["host"]] = s
             added += 1
@@ -2900,12 +3165,11 @@ class App(tk.Tk):
                 for s, ms, err, note, udp in results:
                     if err:
                         if udp and err not in ("нет адреса", "модуль проверки не найден"):
-                            s["state"] = ("UDP %s: по TCP не проверяется, на ICMP не ответил "
-                                          "(у VPS это норма)" % note)
+                            s["state"] = "ICMP нет · %s (TCP не проверяется)" % note
                         elif err == "DNS":
                             s["state"] = "не найден (DNS): проверьте адрес"
                         elif err == "таймаут":
-                            s["state"] = "порт %s закрыт или сервер молчит" % note
+                            s["state"] = "порт %s закрыт или молчит" % note
                         else:
                             s["state"] = "недоступен: " + err
                         if not udp:
@@ -2913,7 +3177,7 @@ class App(tk.Tk):
                     elif best and s is best[0]:
                         s["state"] = "★ быстрейший — выбирайте его"
                     elif udp:
-                        s["state"] = "хост жив (%s), ICMP" % note
+                        s["state"] = "жив · ICMP · %s" % note
                     elif ms is not None and ms < 150:
                         s["state"] = "быстрый"
                     elif ms is not None and ms < 400:
@@ -2993,6 +3257,7 @@ class App(tk.Tk):
             if (srv["host"], srv["port"]) in known:
                 lbl_err.configure(text="Такой сервер уже есть в списке.")
                 return
+            srv.pop("socks_port", None)      # SOCKS-порт задаётся отдельно
             self.cfg["amnezia_servers"].append(srv)
             self._save_cfg()
             self._reload_amnezia_into_engine()
