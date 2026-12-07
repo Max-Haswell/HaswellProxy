@@ -1172,8 +1172,10 @@ class App(tk.Tk):
     def _build_dns(self):
         top = Card(self.tab_dns, "DNS-серверы по компаниям",
                    "проверяются ВСЕ серверы и все их режимы (обычный, семейный, с блокировкой "
-                   "рекламы). «DNS, мс» — минимум из 3 настоящих запросов, «Пинг, мс» — TCP:53, "
-                   "как ping в консоли, DoH — когда UDP режут. Проверка стартует сама. "
+                   "рекламы). «DNS, мс» — минимум из 5 настоящих запросов, «Пинг, мс» — TCP:53, "
+                   "как ping в консоли, DoH — когда UDP режут. «Потери» — сколько из 5 "
+                   "запросов осталось без ответа: быстрый, но дырявый DNS провайдера "
+                   "не выиграет у стабильного. Проверка стартует сама. "
                    "Кнопка «Сортировка» ставит наверх компании с самым низким пингом. "
                    "Ниже видно, какой DNS прописан в системе (обычно адрес роутера), какой DNS "
                    "реально отвечает — сервер провайдера — и кто ваш провайдер, с задержкой до него.")
@@ -1215,14 +1217,15 @@ class App(tk.Tk):
         tbl.pack(fill="both", expand=True, padx=12, pady=(0, 8))
 
         self.tree_dns = self._make_tree(
-            tbl.body, ("company", "country", "ip", "udp", "tcp", "doh", "state"),
-            {"company": ("Компания / сервер", 300, "w"),
-             "country": ("Страна", 95, "w"),
-             "ip": ("IP", 140, "w"),
-             "udp": ("DNS, мс", 75, "e"),
-             "tcp": ("Пинг, мс", 75, "e"),
-             "doh": ("DoH, мс", 75, "e"),
-             "state": ("Состояние", 200, "w")}, height=11)
+            tbl.body, ("company", "country", "ip", "udp", "tcp", "loss", "doh", "state"),
+            {"company": ("Компания / сервер", 280, "w"),
+             "country": ("Страна", 90, "w"),
+             "ip": ("IP", 135, "w"),
+             "udp": ("DNS, мс", 70, "e"),
+             "tcp": ("Пинг, мс", 70, "e"),
+             "loss": ("Потери", 65, "e"),
+             "doh": ("DoH, мс", 70, "e"),
+             "state": ("Состояние", 210, "w")}, height=11)
         self.tree_dns.master.pack(fill="both", expand=True)
         self.tree_dns.bind("<Button-1>", self._dns_on_click)
         self.tree_dns.bind("<<TreeviewSelect>>", self._dns_show_details)
@@ -1362,6 +1365,7 @@ class App(tk.Tk):
             vals = (u"%s %s" % (arrow, company),
                     br.get("country", ""), br["ip"],
                     self._ms_cell(br.get("ms")), self._ms_cell(br.get("tcp_ms")),
+                    self._loss_cell(br.get("loss")),
                     self._ms_cell(br.get("doh_ms")),
                     state)
             iid = tree.insert("", "end", values=vals,
@@ -1382,6 +1386,7 @@ class App(tk.Tk):
                 cid = tree.insert("", "end", values=(
                     label, "", r["ip"],
                     self._ms_cell(r.get("ms")), self._ms_cell(r.get("tcp_ms")),
+                    self._loss_cell(r.get("loss")),
                     self._ms_cell(r.get("doh_ms")),
                     srv_state),
                     tags=(self._dns_tag(r, i == best_i),))
@@ -1418,6 +1423,17 @@ class App(tk.Tk):
             speed.append("DoH %.0f мс" % r["doh_ms"])
         lines.append("  Скорость         %s" % (" · ".join(speed) or "нет ответа"))
 
+        loss = r.get("loss")
+        if loss is not None:
+            lines.append("  Потери           %d%% (без ответа %d из 5 запросов)"
+                         % (loss, round(5 * loss / 100.0)))
+            if loss >= 50:
+                lines.append("                   много потерь: часть запросов уйдёт в таймаут, "
+                             "лучше взять сервер постабильнее")
+            elif loss:
+                lines.append("                   часть запросов теряется — это чувствуется "
+                             "при открытии сайтов, сравнивайте с сервером без потерь")
+
         if src.get("doh"):
             lines.append("  DNS-over-HTTPS   %s" % src["doh"])
         if src.get("dot"):
@@ -1451,16 +1467,25 @@ class App(tk.Tk):
 
     @staticmethod
     def _dns_state_text(r, is_best):
+        loss = r.get("loss") or 0
+        tail = ""
+        if loss >= 50:
+            tail = " · дырявый (%d%% потерь)" % loss
+        elif loss:
+            tail = " · потери %d%%" % loss
+
         if is_best:
-            return "★ лучший сейчас"
+            return "★ лучший сейчас" + tail
         if r["best"] is None:
-            return r.get("err") or "нет ответа"
+            return (r.get("err") or "нет ответа")
         ms = r["best"]
         if ms < 80:
-            return "быстрый"
-        if ms < 300:
-            return "норма"
-        return "медленный"
+            state = "быстрый"
+        elif ms < 300:
+            state = "норма"
+        else:
+            state = "медленный"
+        return state + tail
 
     def _dns_tag(self, r, is_best):
         if is_best:
@@ -1472,6 +1497,12 @@ class App(tk.Tk):
     @staticmethod
     def _ms_cell(value):
         return ("%.0f" % value) if value is not None else "—"
+
+    @staticmethod
+    def _loss_cell(value):
+        if value is None:
+            return "—"
+        return "%d%%" % value if value else "0"
 
     def _dns_start_benchmark(self, first_run=False):
         if getattr(self, "_dns_busy", False):
@@ -1519,10 +1550,11 @@ class App(tk.Tk):
         if best_i is not None:
             b = results[best_i]
             ping = ("%.0f мс" % b["tcp_ms"]) if b.get("tcp_ms") is not None else "—"
+            loss_note = (" , потери %d%%" % b["loss"]) if b.get("loss") else ""
             self.dns_status.configure(
-                text="Готово: %d из %d отвечают. Лучший: %s — %s, DNS %.0f мс, пинг %s."
+                text="Готово: %d из %d отвечают. Лучший: %s — %s, DNS %.0f мс, пинг %s%s."
                      % (ok, len(results), b.get("company") or b["name"], b["ip"],
-                        b["best"], ping))
+                        b["best"], ping, loss_note))
             self.log("DNS: лучший %s (%s) — %.0f мс"
                      % (b.get("company") or b["name"], b["ip"], b["best"]))
             if blocked:

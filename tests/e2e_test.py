@@ -686,6 +686,21 @@ async def main(total=0):
        and "82.162.60.67" in lines[2],
        " | ".join(lines)[:110])
 
+    # ---- 25. потери DNS: быстрый, но дырявый сервер не вытесняет стабильный ----
+    cand = [
+        {"name": "Провайдер", "best": 5, "loss": 25},
+        {"name": "Quad9", "best": 38, "loss": 0},
+        {"name": "Идеал", "best": 5, "loss": 0},
+    ]
+    best_name = cand[dnsmod.recommend(cand)]["name"]
+    order = [cand[i]["name"] for i in sorted(range(len(cand)),
+                                             key=lambda i: dnsmod.ping_key(cand[i]))]
+    score = dnsmod.reliability_score(cand[0])
+    ok("25. потери DNS: 5 мс при 25% потерь (255 мс) хуже стабильных 38 мс",
+       best_name == "Идеал" and order == ["Идеал", "Quad9", "Провайдер"]
+       and abs(score - 255.0) < 1,
+       "лучший=%s, порядок=%s, цена дырявого=%.0f" % (best_name, ", ".join(order), score))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

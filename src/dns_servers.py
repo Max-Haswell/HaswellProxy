@@ -183,7 +183,7 @@ DNS_PORT = 53
 PROBE_NAME = "example.com"
 
 # Сколько запросов на сервер делаем (первый прогревает кэш, остальные — чистый RTT).
-DEFAULT_ROUNDS = 3
+DEFAULT_ROUNDS = 5
 
 
 def build_query(qname, qtype=1, tid=None):
@@ -374,6 +374,10 @@ def measure_server(server, timeout=1.5, rounds=DEFAULT_ROUNDS, check_doh=True):
     if err is None and udp_ms is None:
         err = tcp_err or doh_err
 
+    # Сколько запросов из rounds остались без ответа — это и есть потери.
+    rounds = max(1, rounds)
+    loss = int(round(100.0 * (rounds - len(samples)) / rounds))
+
     return {
         "name": server.get("name", ""),
         "company": server.get("company", ""),
@@ -386,6 +390,7 @@ def measure_server(server, timeout=1.5, rounds=DEFAULT_ROUNDS, check_doh=True):
         "ms": udp_ms,
         "err": err,
         "samples": samples,
+        "loss": loss,
         "tcp_ms": tcp_ms,
         "tcp_err": tcp_err,
         "doh_ms": doh_ms,
@@ -683,18 +688,20 @@ def detect_resolver(timeout=3.0):
     return None
 
 
-def _latency(ip, timeout=1.2):
-    """Задержка до конкретного DNS: сначала настоящий запрос, потом TCP:53."""
+def _latency(ip, timeout=1.2, rounds=4):
+    """Задержка и потери до конкретного DNS: настоящие запросы плюс TCP:53."""
     ms = tcp_ms = None
+    loss = None
     try:
-        ms, _err, _samples = measure_udp(ip, timeout=timeout, rounds=2)
+        ms, _err, samples = measure_udp(ip, timeout=timeout, rounds=rounds)
+        loss = int(round(100.0 * (rounds - len(samples or [])) / max(1, rounds)))
     except Exception:
         pass
     try:
         tcp_ms, _err = ping_dns_tcp(ip, timeout=timeout)
     except Exception:
         pass
-    return ms, tcp_ms
+    return ms, tcp_ms, loss
 
 
 def dns_report(timeout=1.2, deep=True):
@@ -717,12 +724,13 @@ def dns_report(timeout=1.2, deep=True):
     resolver = detect_resolver()
     if resolver:
         if not is_private_ip(resolver["ip"]):
-            ms, tcp_ms = _latency(resolver["ip"], timeout=timeout)
+            ms, tcp_ms, loss = _latency(resolver["ip"], timeout=timeout)
             resolver["ms"] = ms
             resolver["tcp_ms"] = tcp_ms
+            resolver["loss"] = loss
             resolver["provider"] = ip_provider(resolver["ip"])
         else:
-            resolver["ms"] = resolver["tcp_ms"] = None
+            resolver["ms"] = resolver["tcp_ms"] = resolver["loss"] = None
             resolver["provider"] = {}
         report["resolver"] = resolver
 
@@ -753,6 +761,8 @@ def dns_report_lines(report):
                 text += " — пинг %.0f мс" % r["tcp_ms"]
             else:
                 text += " — нет ответа"
+            if r.get("loss"):
+                text += ", потери %d%%" % r["loss"]
             parts.append(text)
         lines.append("В системе прописано: " + "; ".join(parts))
     else:
@@ -765,6 +775,8 @@ def dns_report_lines(report):
             text += " — DNS %.0f мс" % resolver["ms"]
         elif resolver.get("tcp_ms") is not None:
             text += " — пинг %.0f мс" % resolver["tcp_ms"]
+        if resolver.get("loss"):
+            text += ", потери %d%%" % resolver["loss"]
         prov = resolver.get("provider") or {}
         if prov.get("isp"):
             text += " · " + prov["isp"]
@@ -814,19 +826,39 @@ def check_system_dns(timeout=1.2):
     return rows
 
 
+# Сколько «стоит» один потерянный запрос: клиент ждёт таймаут и повторяет.
+LOSS_PENALTY_MS = 1000.0
+
+
+def reliability_score(result):
+    """
+    Цена сервера с учётом стабильности, в миллисекундах ожидания.
+
+    Потеря каждого N-го запроса — это таймаут и повтор, поэтому 25% потерь
+    при пинге 5 мс на практике дороже стабильных 38 мс: 5 + 0.25 * 1000 = 255 мс.
+    Так «быстрый, но дырявый» DNS провайдера не вытесняет честный Quad9.
+    """
+    ms = result.get("best")
+    if ms is None:
+        return None
+    loss = result.get("loss") or 0
+    return ms + (loss / 100.0) * LOSS_PENALTY_MS
+
+
 def recommend(results):
-    """Индекс лучшего по минимальной задержке (или None)."""
-    best_i, best_ms = None, None
+    """Индекс лучшего: минимальная задержка с поправкой на потери (или None)."""
+    best_i, best_score = None, None
     for i, r in enumerate(results):
-        ms = r.get("best")
-        if ms is not None and (best_ms is None or ms < best_ms):
-            best_i, best_ms = i, ms
+        score = reliability_score(r)
+        if score is not None and (best_score is None or score < best_score):
+            best_i, best_score = i, score
     return best_i
 
 
 def ping_key(result):
-    """Ключ сортировки: сначала ответившие, затем по возрастанию задержки."""
-    return (result.get("best") is None, result.get("best") or 10 ** 9)
+    """Ключ сортировки: сначала ответившие, затем по надёжности (время + потери)."""
+    score = reliability_score(result)
+    return (score is None, score if score is not None else 10 ** 9)
 
 
 def group_by_company(results):
