@@ -896,7 +896,8 @@ async def main(total=0):
                             "http_port": 0},
                   "amnezia_servers": [
                       {"host": "10.0.0.1", "proto": "amneziawg"},
-                      {"host": "10.0.0.2", "proto": "amneziawg", "socks_port": 1080},
+                      {"host": "10.0.0.2", "proto": "amneziawg", "socks_port": 1080,
+                       "socks_user_set": True},
                   ]}
     ups2 = rel.build_upstreams(relay_cfg2)
     srv2 = rel.RelayServer(relay_cfg2, lambda *a: None)
@@ -920,6 +921,19 @@ async def main(total=0):
        and http_good[0] is False and dead[0] is False,
        "выходы=%d (%s), http_good=%s, http_bad=%s, dead=%s"
        % (len(ups2), ups2[0].label if ups2 else "-", http_good, http_bad, dead))
+
+    # ---- 31. выдуманный SOCKS-порт у AmneziaWG не считается выходом ----
+    fake_cfg = {"relay": {}, "amnezia_servers": [
+        {"host": "10.9.0.1", "proto": "amneziawg", "socks_port": 1080},          # старый баг
+        {"host": "10.9.0.2", "proto": "amneziawg", "socks_port": 1080,
+         "socks_user_set": True},                                                 # указан вручную
+        {"host": "10.9.0.3", "proto": "xray", "socks_port": 1080},                # XRay + SOCKS
+    ]}
+    fake_ups = rel.build_upstreams(fake_cfg)
+    hosts = sorted(u.host for u in fake_ups)
+    ok("31. AmneziaWG без явного SOCKS-порта не попадает в выходы",
+       hosts == ["10.9.0.2", "10.9.0.3"],
+       "выходы=%s" % ", ".join(hosts))
 
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))

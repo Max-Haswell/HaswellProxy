@@ -142,6 +142,11 @@ def build_upstreams(cfg):
     for srv in cfg.get("amnezia_servers") or []:
         host = srv.get("host")
         sport = srv.get("socks_port")
+        proto = (srv.get("proto") or "").lower()
+        # AmneziaWG/WireGuard — это туннель, а не SOCKS: порт у них считается
+        # настоящим только если его явно указал человек (socks_user_set).
+        if proto in ("amneziawg", "wireguard") and not srv.get("socks_user_set"):
+            continue
         if host and sport and srv.get("use_in_relay", True):
             outs.append(Upstream({
                 "type": "socks5", "host": host, "port": int(sport),

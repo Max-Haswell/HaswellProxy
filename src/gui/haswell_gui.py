@@ -681,6 +681,7 @@ class App(tk.Tk):
         super().__init__()
         self.cfg = ENGINE.load_config(cfg_path)
         self.cfg_path = cfg_path
+        self._migrate_amnezia_socks()
         self.engine = EngineController(self.cfg)
         self.log_lines = []
         self.selftest = "--selftest-gui" in sys.argv
@@ -852,6 +853,37 @@ class App(tk.Tk):
         return True
 
     # ---------------- построение интерфейса ----------------
+    def _migrate_amnezia_socks(self):
+        """
+        Убирает выдуманный socks_port = 1080 у AmneziaWG/WireGuard.
+
+        Раньше программа сама ставила порт 1080 любому серверу, и такой сервер
+        висел в «Выходах» как «лежит». SOCKS-порт у UDP-сервера считается
+        настоящим только после «Указать SOCKS-порт сервера».
+        """
+        changed = []
+        for srv in self.cfg.get("amnezia_servers") or []:
+            proto = (srv.get("proto") or "").lower()
+            if proto in ("amneziawg", "wireguard") and srv.get("socks_port") \
+                    and not srv.get("socks_user_set"):
+                srv.pop("socks_port", None)
+                srv["use_in_relay"] = False
+                changed.append(srv.get("host") or "?")
+        if changed:
+            try:
+                self._save_cfg_later()
+            except Exception:
+                pass
+            print("[migrate] убрал несуществующий SOCKS-порт у: %s" % ", ".join(changed))
+
+    def _save_cfg_later(self):
+        """Сохранение из __init__ — когда self.cfg_path уже задан."""
+        try:
+            with open(self.cfg_path, "w", encoding="utf-8") as f:
+                json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+
     def _build(self):
         self._build_header()
         self.nb = ttk.Notebook(self)
@@ -1652,6 +1684,8 @@ class App(tk.Tk):
                    command=self._refresh_relay_upstreams).pack(side="left")
         ttk.Button(br, text="＋ SOCKS-выход", style="Small.TButton",
                    command=self._add_socks_upstream).pack(side="left", padx=8)
+        ttk.Button(br, text="SOCKS-порт сервера", style="Small.TButton",
+                   command=self._set_server_socks).pack(side="left", padx=2)
         ttk.Button(br, text="Добавить серверы Amnezia", style="Small.TButton",
                    command=self._relay_from_amnezia).pack(side="left")
         ttk.Button(br, text="Проверить прокси", style="Accent2.TButton",
@@ -1672,11 +1706,17 @@ class App(tk.Tk):
         optrow.pack(fill="x", pady=(12, 0))
         tk.Label(optrow, text="Где телефон:", bg=C.bg2, fg=C.tx0,
                  font=("Segoe UI", 10, "bold")).pack(side="left")
-        self.var_relay_where = tk.StringVar(
-            value=(self.cfg.get("relay") or {}).get("where", "lan"))
+        saved_where = (self.cfg.get("relay") or {}).get("where")
+        if not saved_where:
+            # Основной смысл общего прокси — доступ снаружи; «дома» — проверка.
+            saved_where = "wan" if self.detected_ip else "lan"
+        self.var_relay_where = tk.StringVar(value=saved_where)
         for val, text in (("lan", "дома (Wi-Fi)"), ("wan", "извне (интернет)")):
             ttk.Radiobutton(optrow, text=text, value=val, variable=self.var_relay_where,
                             command=self._relay_refresh_how).pack(side="left", padx=(12, 0))
+        tk.Label(optrow, text="(снаружи — то, что нужно для телефонов знакомых; "
+                             "«дома» удобно, чтобы проверить без проброса)",
+                 bg=C.bg2, fg=C.tx2, font=("Segoe UI", 8)).pack(side="left", padx=(10, 0))
 
         typerow = tk.Frame(info.body, bg=C.bg2)
         typerow.pack(fill="x", pady=(8, 0))
@@ -2194,8 +2234,111 @@ class App(tk.Tk):
         lbl.configure(
             text="Выходов нет — общий прокси не запустится. AmneziaWG/WireGuard дают "
                  "туннель, но не SOCKS: поднимите socks5 на VPS (microsocks, 3x-ui, "
-                 "ssh -D 1080), откройте порт и добавьте его кнопкой «＋ SOCKS-выход».",
+                 "ssh -D 1080), откройте порт и добавьте его кнопкой «＋ SOCKS-выход» "
+                 "или «SOCKS-порт сервера».",
             fg=C.bad)
+
+    def _set_server_socks(self):
+        """Указать SOCKS-порт у выбранного сервера Amnezia (он же может быть хостом)."""
+        servers = self.cfg.get("amnezia_servers") or []
+        if not servers:
+            messagebox.showinfo("HaswellProxy",
+                                "Сначала добавьте сервер Amnezia на вкладке «Amnezia VPN».")
+            return
+
+        win = tk.Toplevel(self)
+        win.title("SOCKS-порт сервера")
+        win.configure(bg=C.bg0)
+        win.geometry("640x420")
+        win.transient(self)
+
+        tk.Label(win, text="SOCKS5 на сервере Amnezia", bg=C.bg0, fg=C.tx0,
+                 font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", padx=18, pady=(16, 2))
+        tk.Label(win, text="AmneziaWG — это туннель, а не SOCKS. Если на этом же VPS поднят "
+                           "socks5 (microsocks, 3x-ui, «ssh -D 1080») и порт открыт в firewall — "
+                           "укажите его здесь, и сервер станет выходом общего прокси.",
+                 bg=C.bg0, fg=C.tx2, font=("Segoe UI", 9), anchor="w",
+                 wraplength=600, justify="left").pack(fill="x", padx=18)
+
+        labels = ["%s · %s" % (srv.get("label") or srv.get("host"), srv.get("proto") or "?")
+                  for srv in servers]
+        form = tk.Frame(win, bg=C.bg0)
+        form.pack(fill="x", padx=18, pady=(12, 0))
+        tk.Label(form, text="Сервер:", bg=C.bg0, fg=C.tx1, anchor="w",
+                 font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w", pady=4)
+        combo = ttk.Combobox(form, values=labels, state="readonly", width=42)
+        combo.current(0)
+        combo.grid(row=0, column=1, sticky="w", padx=8, pady=4)
+
+        tk.Label(form, text="Порт SOCKS5:", bg=C.bg0, fg=C.tx1, anchor="w",
+                 font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w", pady=4)
+        e_port = ttk.Entry(form, width=10, font=("Consolas", 10))
+        e_port.insert(0, "1080")
+        e_port.grid(row=1, column=1, sticky="w", padx=8, pady=4)
+
+        tk.Label(form, text="Логин:", bg=C.bg0, fg=C.tx1, anchor="w",
+                 font=("Segoe UI", 9)).grid(row=2, column=0, sticky="w", pady=4)
+        e_user = ttk.Entry(form, width=20)
+        e_user.grid(row=2, column=1, sticky="w", padx=8, pady=4)
+
+        tk.Label(form, text="Пароль:", bg=C.bg0, fg=C.tx1, anchor="w",
+                 font=("Segoe UI", 9)).grid(row=3, column=0, sticky="w", pady=4)
+        e_pass = ttk.Entry(form, width=20, show="•")
+        e_pass.grid(row=3, column=1, sticky="w", padx=8, pady=4)
+
+        lbl_err = tk.Label(win, text="", bg=C.bg0, fg=C.bad, font=("Segoe UI", 9),
+                           anchor="w", wraplength=600, justify="left")
+        lbl_err.pack(fill="x", padx=18, pady=(8, 0))
+
+        btns = tk.Frame(win, bg=C.bg0)
+        btns.pack(fill="x", padx=18, pady=(10, 16), side="bottom")
+
+        def do_save():
+            idx = combo.current()
+            if not (0 <= idx < len(servers)):
+                return
+            port = e_port.get().strip()
+            if not port.isdigit():
+                lbl_err.configure(text="Порт должен быть числом.")
+                return
+            srv = servers[idx]
+            host = srv.get("host") or ""
+            user, pwd = e_user.get().strip(), e_pass.get().strip()
+            lbl_err.configure(text="Проверяю %s:%s…" % (host, port), fg=C.tx2)
+
+            def work():
+                ok_flag, ms, err = (False, None, "модуль relay не найден")
+                if RELAY:
+                    ok_flag, ms, err = RELAY.socks5_selfcheck(host, int(port), username=user,
+                                                              password=pwd, timeout=5.0)
+                self.ui(lambda: finish(ok_flag, ms, err))
+
+            def finish(ok_flag, ms, err):
+                if not ok_flag:
+                    lbl_err.configure(
+                        text="SOCKS %s:%s не отвечает: %s.\nПроверьте, что socks5 слушает "
+                             "0.0.0.0, порт открыт в firewall сервера и путь до него есть."
+                             % (host, port, err), fg=C.bad)
+                    return
+                srv["socks_port"] = int(port)
+                srv["socks_user_set"] = True
+                srv["use_in_relay"] = True
+                srv["socks_user"], srv["socks_pass"] = user, pwd
+                self._save_cfg()
+                self.log("Amnezia: у %s указан SOCKS-порт %s (%.0f мс)" % (host, port, ms))
+                win.destroy()
+                self._refresh_relay_upstreams()
+                messagebox.showinfo(
+                    "SOCKS-порт включён",
+                    "%s:%s отвечает, задержка %.0f мс.\n\n"
+                    "Теперь сервер стал выходом общего прокси — нажмите «▶ Запустить "
+                    "общий прокси», если он ещё не запущен." % (host, port, ms))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(btns, text="Проверить и включить", style="Accent.TButton",
+                   command=do_save).pack(side="left")
+        ttk.Button(btns, text="Отмена", command=win.destroy).pack(side="left", padx=8)
 
     def _add_socks_upstream(self):
         """SOCKS5-выход вручную: AmneziaWG даёт туннель, но не SOCKS."""
