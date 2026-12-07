@@ -114,6 +114,8 @@ class Upstream:
     def score(self):
         if self.type == "direct":
             return 10 ** 6          # прямое — последний вариант
+        if self.type == "tunnel":
+            return 10 ** 5          # туннель ПК: ниже SOCKS, но выше «напрямую»
         if not self.pings:
             return 10 ** 7
         return statistics.median(self.pings) * (1 + self.fails)
@@ -138,7 +140,12 @@ def build_upstreams(cfg):
         except Exception:
             continue
 
-    # 2) серверы Amnezia с указанным socks_port
+    # 2) системный туннель Amnezia на этом ПК (opt-in, только если проверен)
+    if relay.get("system_tunnel"):
+        outs.append(Upstream({"type": "tunnel"},
+                             label="Amnezia: туннель этого ПК"))
+
+    # 3) серверы Amnezia с указанным socks_port
     for srv in cfg.get("amnezia_servers") or []:
         host = srv.get("host")
         sport = srv.get("socks_port")
@@ -166,7 +173,7 @@ async def probe_upstream(up, timeout=4.0):
     host, port = "www.gstatic.com", 443
     t0 = time.perf_counter()
     try:
-        if up.type == "direct":
+        if up.type in ("direct", "tunnel"):
             r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
         else:
             r, w = await asyncio.wait_for(asyncio.open_connection(up.host, up.port), timeout)
@@ -930,3 +937,27 @@ def http_selfcheck(host, port, target_host="example.com", target_port=443,
             sock.close()
         except Exception:
             pass
+
+
+def tunnel_exit_ok(expected_hosts, ip_getter, timeout=5.0):
+    """
+    Проверка, что Amnezia-туннель на этом ПК действительно включён.
+
+    Берём текущий внешний IP и сверяем с адресами серверов Amnezia: если совпал —
+    трафик ПК выходит через VPN, и общий прокси может им пользоваться.
+    Возвращает (ok, ip, err).
+    """
+    try:
+        info = ip_getter(timeout=timeout)
+    except Exception as e:
+        return False, None, "не удалось узнать внешний IP: %s" % str(e)[:60]
+    ip = (info or {}).get("ip") if isinstance(info, dict) else None
+    if not ip:
+        return False, None, "внешний IP не определился (нет интернета?)"
+    hosts = {(h or "").strip() for h in expected_hosts if h}
+    if not hosts:
+        return False, ip, "нет серверов Amnezia для сверки"
+    if ip in hosts:
+        return True, ip, None
+    return False, ip, ("внешний IP %s не совпадает с серверами Amnezia (%s). "
+                       "Туннель не поднят" % (ip, ", ".join(sorted(hosts))[:80]))

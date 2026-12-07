@@ -1652,6 +1652,10 @@ class App(tk.Tk):
         tk.Label(pubrow, text="(нужен только для телефона вне дома)", bg=C.bg2,
                  fg=C.tx2, font=("Segoe UI", 8)).pack(side="left", padx=(10, 0))
 
+        self.lbl_relay_wan = tk.Label(info.body, text="", bg=C.bg2, fg=C.acc3,
+                                      font=("Consolas", 11), anchor="w", justify="left")
+        self.lbl_relay_wan.pack(fill="x", pady=(6, 0))
+
         btnrow = tk.Frame(info.body, bg=C.bg2)
         btnrow.pack(fill="x", pady=(14, 0))
         self.btn_relay = ttk.Button(btnrow, text="▶ Запустить общий прокси",
@@ -1747,6 +1751,16 @@ class App(tk.Tk):
         tk.Label(authrow, text="пусто — без пароля (только для домашней сети)",
                  bg=C.bg2, fg=C.tx2, font=("Segoe UI", 8)).pack(side="left", padx=(8, 0))
 
+        tunrow = tk.Frame(info.body, bg=C.bg2)
+        tunrow.pack(fill="x", pady=(8, 0))
+        self.var_tunnel = tk.BooleanVar(
+            value=bool((self.cfg.get("relay") or {}).get("system_tunnel")))
+        ttk.Checkbutton(tunrow, text="Через туннель Amnezia на этом ПК (без SOCKS)",
+                        variable=self.var_tunnel,
+                        command=self._toggle_system_tunnel).pack(side="left")
+        tk.Label(tunrow, text="включается только когда внешний IP равен IP сервера Amnezia",
+                 bg=C.bg2, fg=C.tx2, font=("Segoe UI", 8)).pack(side="left", padx=(8, 0))
+
         self.txt_relay_how = tk.Text(how.body, height=20, bg=C.bg0, fg=C.tx1, bd=0,
                                      highlightthickness=1, highlightbackground=C.line,
                                      font=("Segoe UI", 10), wrap="word", padx=14, pady=12)
@@ -1802,10 +1816,13 @@ class App(tk.Tk):
         password = str(relay_cfg.get("password") or "")
         auth = ("логин: %s   пароль: %s" % (login, password)) if login else ""
 
+        tunnel = bool((self.cfg.get("relay") or {}).get("system_tunnel"))
         blocks = [
             ("h", "HaswellProxy — общий прокси"),
             ("mute", "Адрес: %s (%s)" % (addr, "извне, через интернет" if external
                                          else "в домашней Wi-Fi")),
+            ("mute", "Выход: " + ("туннель Amnezia на этом ПК (без SOCKS)" if tunnel
+                                  else "сервер Amnezia с SOCKS-портом")),
             ("mono", "SOCKS5  %s:%d      HTTP  %s:%d" % (addr, socks, addr, http)),
             ("mute", "Состояние: " + ("работает" if running else
                                       "не запущен — нажмите «▶ Запустить общий прокси»")),
@@ -2013,6 +2030,10 @@ class App(tk.Tk):
                 pass
             self.log("Внешний IP определить не удалось — нажмите «Определить»")
 
+        try:
+            self._relay_update_addresses()
+        except Exception:
+            pass
         self._relay_refresh_how()
 
     def _relay_amnezia_ready(self):
@@ -2027,12 +2048,23 @@ class App(tk.Tk):
                 "напрямую через ваш домашний интернет.")
             return False
         if not with_socks:
-            messagebox.showwarning(
-                "У серверов Amnezia нет SOCKS-порта",
-                "Серверы Amnezia есть, но у них не задан socks_port.\n\n"
-                "На сервере Amnezia (на том же VPS) поднимите SOCKS5, затем укажите "
-                "его порт в настройках сервера на вкладке «Amnezia VPN».\n\n"
-                "Так трафик телефона пойдёт: телефон → этот компьютер → Amnezia → интернет.")
+            if (self.cfg.get("relay") or {}).get("system_tunnel"):
+                return True      # туннель ПК проверим по внешнему IP при запуске
+
+            take_tunnel = messagebox.askyesno(
+                "Нет SOCKS-выхода",
+                "У серверов Amnezia нет SOCKS-порта.\n\n"
+                "Вариант 1: поднять socks5 на VPS (microsocks, 3x-ui, «ssh -D 1080») "
+                "и указать его кнопкой «SOCKS-порт сервера».\n"
+                "Вариант 2: подключить клиент Amnezia VPN на этом компьютере и включить "
+                "режим «Через туннель Amnezia на этом ПК» — тогда трафик телефона пойдёт "
+                "в ваш VPN-туннель без SOCKS.\n\n"
+                "Включить режим туннеля сейчас?")
+            if take_tunnel:
+                self.var_tunnel.set(True)
+                self._toggle_system_tunnel()
+                return True
+            self.log("Общий прокси: нет выходов — запуск отменён")
             return False
         return True
 
@@ -2067,6 +2099,13 @@ class App(tk.Tk):
         def run():
             asyncio.set_event_loop(self._relay_loop)
             try:
+                if (self.cfg.get("relay") or {}).get("system_tunnel"):
+                    hosts = [x.get("host") for x in self.cfg.get("amnezia_servers") or []]
+                    ok_ip, ip, err = RELAY.tunnel_exit_ok(hosts, DNSMOD.get_my_ip)
+                    if not ok_ip:
+                        self.ui(lambda: self._tunnel_blocked(ip, err))
+                        return
+                    self.ui(lambda: self._tunnel_confirmed(ip))
                 self._relay_loop.run_until_complete(self._relay_server.refresh_upstreams())
                 self._relay_loop.run_until_complete(self._relay_server.start())
                 self.ui(self._relay_started)
@@ -2083,6 +2122,31 @@ class App(tk.Tk):
 
         self._relay_thread = threading.Thread(target=run, daemon=True)
         self._relay_thread.start()
+
+    def _toggle_system_tunnel(self):
+        """Режим «через туннель Amnezia на этом ПК» — без SOCKS на сервере."""
+        on = bool(self.var_tunnel.get())
+        relay = self.cfg.setdefault("relay", {})
+        relay["system_tunnel"] = on
+        self._save_cfg()
+        self._relay_refresh_how()
+        if on:
+            self.log("Общий прокси: включён режим туннеля Amnezia на этом ПК")
+            messagebox.showinfo(
+                "Через туннель Amnezia",
+                "Трафик телефона пойдёт: телефон → этот прокси → клиент Amnezia VPN "
+                "на этом ПК → сервер Amnezia → интернет.\n\n"
+                "Проверка при запуске: программа узнаёт внешний IP компьютера и сравнит "
+                "его с IP сервера Amnezia. Если они не совпадают — туннель не поднят, "
+                "и прокси откажется запускаться (чтобы трафик не ушёл через домашний "
+                "интернет).\n\n"
+                "Перед запуском подключите сервер в клиенте Amnezia VPN.")
+        else:
+            self.log("Общий прокси: режим туннеля выключен")
+            if self._relay_thread and self._relay_thread.is_alive():
+                messagebox.showinfo(
+                    "Нужен перезапуск",
+                    "Режим изменился — остановите и запустите общий прокси заново.")
 
     def _save_relay_auth(self):
         """Сохранить логин/пароль прокси: без него нельзя открывать порты наружу."""
@@ -2151,7 +2215,16 @@ class App(tk.Tk):
         return True
 
     def _relay_update_addresses(self):
-        """Обновляет подписи адресов после смены портов."""
+        """Обновляет подписи адресов после смены портов или внешнего IP."""
+        pub = self._public_ip()
+        if hasattr(self, "lbl_relay_wan"):
+            if pub:
+                self.lbl_relay_wan.configure(
+                    text="Снаружи: %s → SOCKS5 %d · HTTP %d   (нужен проброс портов)"
+                         % (pub, self.relay_socks_port, self.relay_http_port))
+            else:
+                self.lbl_relay_wan.configure(
+                    text="Снаружи: внешний IP не определён — нажмите «Определить»")
         for attr, text in (("lbl_relay_lan", self.lan_ip),
                            ("lbl_relay_tg", "%s : %d" % (self.lan_ip, self.relay_socks_port)),
                            ("lbl_relay_wa", "%s : %d" % (self.lan_ip, self.relay_http_port))):
@@ -2161,6 +2234,22 @@ class App(tk.Tk):
                     lbl.configure(text=text)
                 except Exception:
                     pass
+
+    def _tunnel_confirmed(self, ip):
+        self.log("Туннель Amnezia подтверждён: внешний IP %s = сервер Amnezia" % ip)
+
+    def _tunnel_blocked(self, ip, err):
+        self.log("Общий прокси: туннель не подтверждён — %s" % err)
+        self.lbl_relay_status.configure(
+            text="Туннель Amnezia не подтверждён: %s" % err, fg=C.bad)
+        messagebox.showwarning(
+            "Туннель Amnezia не поднят",
+            "Внешний IP компьютера: %s\n%s\n\n"
+            "Подключите сервер в клиенте Amnezia VPN (кнопка «Запустить AmneziaVPN» "
+            "на вкладке «Amnezia VPN»), дождитесь статуса «подключено» и запустите "
+            "общий прокси снова.\n\n"
+            "Или укажите SOCKS-порт сервера — тогда туннель на этом ПК не нужен."
+            % (ip or "не определён", err or ""))
 
     def _relay_started(self):
         st = self._relay_server.stats()
@@ -2177,11 +2266,48 @@ class App(tk.Tk):
     def _relay_tick(self):
         if not (self._relay_server and self._relay_thread and self._relay_thread.is_alive()):
             return
+        self._relay_ticks = getattr(self, "_relay_ticks", 0) + 1
+        if (self.cfg.get("relay") or {}).get("system_tunnel") and self._relay_ticks % 5 == 0:
+            self._verify_tunnel_async()
         st = self._relay_server.stats()
         self.lbl_relay_status.configure(
             text="Прокси ЗАПУЩЕН · SOCKS5 %s:%d · HTTP %s:%d · клиентов: %d"
                  % (st["lan_ip"], st["socks_port"], st["lan_ip"], st["http_port"], st["conns"]))
         self.after(3000, self._relay_tick)
+
+    def _verify_tunnel_async(self):
+        """Раз в ~15 секунд: не отвалился ли туннель Amnezia (иначе трафик уйдёт наружу)."""
+        if getattr(self, "_tunnel_checking", False):
+            return
+        self._tunnel_checking = True
+        hosts = [x.get("host") for x in self.cfg.get("amnezia_servers") or []]
+
+        def work():
+            ok_ip, ip, err = RELAY.tunnel_exit_ok(hosts, DNSMOD.get_my_ip)
+            self.ui(lambda: self._tunnel_rechecked(ok_ip, ip, err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tunnel_rechecked(self, ok_ip, ip, err):
+        self._tunnel_checking = False
+        if ok_ip:
+            return
+        self.log("Общий прокси: туннель перестал быть активным — %s" % err)
+        try:
+            if self._relay_loop:
+                self._relay_loop.call_soon_threadsafe(self._relay_loop.stop)
+        except Exception:
+            pass
+        self._relay_thread = None
+        self.btn_relay.configure(text="▶ Запустить общий прокси")
+        self.lbl_relay_status.configure(
+            text="Остановлен: туннель Amnezia не активен (%s)" % (ip or "нет IP"), fg=C.bad)
+        messagebox.showwarning(
+            "Общий прокси остановлен",
+            "Туннель Amnezia перестал быть активным: внешний IP %s.\n"
+            "Прокси остановлен, чтобы трафик телефона не пошёл через домашний интернет.\n\n"
+            "Подключите Amnezia VPN и запустите снова." % (ip or "не определён"))
+        self._relay_refresh_how()
 
     def _fill_relay_upstreams(self, ups=None):
         """Выходы: жив / лежит (с причиной) / нет SOCKS-порта у сервера Amnezia."""
@@ -2226,10 +2352,17 @@ class App(tk.Tk):
         lbl = getattr(self, "lbl_relay_up_hint", None)
         if lbl is None:
             return
+        tunnel = bool((self.cfg.get("relay") or {}).get("system_tunnel"))
         if alive:
             lbl.configure(
                 text="Живых выходов: %d. Трафик телефона уйдёт только через них — "
                      "прямого выхода нет." % len(alive), fg=C.tx2)
+            return
+        if tunnel:
+            lbl.configure(
+                text="Выход: туннель Amnezia на этом ПК. При запуске программа сверит "
+                     "внешний IP с IP сервера Amnezia — если туннель не поднят, запуск "
+                     "будет отменён.", fg=C.tx2)
             return
         lbl.configure(
             text="Выходов нет — общий прокси не запустится. AmneziaWG/WireGuard дают "
@@ -3285,7 +3418,14 @@ class App(tk.Tk):
                 return s, None, "нет адреса", "", udp
             if udp:
                 ms, err = icmp(host)
-                return s, ms, err, "%d/udp" % port, True
+                if ms is not None:
+                    return s, ms, None, "%d/udp · ICMP" % port, True
+                # ICMP на VPS часто закрыт: оцениваем задержку по открытым TCP-портам
+                if ALOOKUP:
+                    tms, tport = ALOOKUP.probe_host_ports(host, timeout=1.2)
+                    if tms is not None:
+                        return s, tms, None, "%d/udp · TCP:%d" % (port, tport), True
+                return s, None, err, "%d/udp" % port, True
 
             ms, err = tcp_ping(host, port, timeout=2.5)
             if err == "таймаут":
@@ -3308,7 +3448,7 @@ class App(tk.Tk):
                 for s, ms, err, note, udp in results:
                     if err:
                         if udp and err not in ("нет адреса", "модуль проверки не найден"):
-                            s["state"] = "ICMP нет · %s (TCP не проверяется)" % note
+                            s["state"] = "нет ответа: ICMP и TCP закрыты · %s" % note
                         elif err == "DNS":
                             s["state"] = "не найден (DNS): проверьте адрес"
                         elif err == "таймаут":
@@ -3320,7 +3460,7 @@ class App(tk.Tk):
                     elif best and s is best[0]:
                         s["state"] = "★ быстрейший — выбирайте его"
                     elif udp:
-                        s["state"] = "жив · ICMP · %s" % note
+                        s["state"] = "жив · %s" % note
                     elif ms is not None and ms < 150:
                         s["state"] = "быстрый"
                     elif ms is not None and ms < 400:

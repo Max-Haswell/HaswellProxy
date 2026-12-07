@@ -935,6 +935,39 @@ async def main(total=0):
        hosts == ["10.9.0.2", "10.9.0.3"],
        "выходы=%s" % ", ".join(hosts))
 
+    # ---- 32. оценка пинга по TCP и режим туннеля Amnezia на ПК ----
+    al_spec2 = importlib.util.spec_from_file_location("haswell_al_test2",
+                                                      os.path.join(HERE, "amnezia_lookup.py"))
+    al2 = importlib.util.module_from_spec(al_spec2)
+    al_spec2.loader.exec_module(al2)
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    live_port = listener.getsockname()[1]
+    ping_ms, ping_port = al2.probe_host_ports("127.0.0.1", ports=(live_port,), timeout=1.0)
+    dead_ms = al2.tcp_ping_port("127.0.0.1", 1, timeout=1.0)
+    listener.close()
+
+    tunnel_cfg = {"relay": {"system_tunnel": True}, "amnezia_servers": []}
+    tunnel_ups = rel.build_upstreams(tunnel_cfg)
+    ok_exit, ip_exit, err_exit = rel.tunnel_exit_ok(
+        ["37.235.244.229"], lambda timeout=5.0: {"ip": "37.235.244.229"})
+    bad_exit, ip_bad, err_bad = rel.tunnel_exit_ok(
+        ["37.235.244.229"], lambda timeout=5.0: {"ip": "82.162.60.67"})
+    none_exit, ip_none, err_none = rel.tunnel_exit_ok([], lambda timeout=5.0: {"ip": "1.2.3.4"})
+
+    ok("32. UDP-пинг по TCP и туннель Amnezia с проверкой внешнего IP",
+       ping_ms is not None and ping_port == live_port and dead_ms is None
+       and len(tunnel_ups) == 1 and tunnel_ups[0].type == "tunnel"
+       and "Amnezia" in tunnel_ups[0].label
+       and ok_exit and ip_exit == "37.235.244.229"
+       and not bad_exit and ip_bad == "82.162.60.67"
+       and not none_exit,
+       "tcp=%s/%s dead=%s tunnel=%s exit=%s/%s/%s"
+       % (ping_ms, ping_port, dead_ms, tunnel_ups[0].type if tunnel_ups else None,
+          ok_exit, bad_exit, none_exit))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

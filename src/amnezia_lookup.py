@@ -186,3 +186,45 @@ def icmp_ping(host, timeout=1.5):
     if "ttl" in text.lower():
         return 0.0, None
     return None, "нет ответа на ICMP"
+
+
+# Порты, которые обычно открыты на VPS: по ним можно оценить задержку,
+# когда ICMP на сервере закрыт (а порт AmneziaWG — UDP, его TCP не проверить).
+TCP_PROBE_PORTS = (443, 80, 22, 8443, 2053)
+
+
+def tcp_ping_port(host, port, timeout=1.5):
+    """Время TCP-соединения до порта в миллисекундах или None."""
+    import socket
+    import time
+    t0 = time.perf_counter()
+    sock = None
+    try:
+        sock = socket.create_connection((host, int(port)), timeout=timeout)
+        return (time.perf_counter() - t0) * 1000
+    except OSError:
+        return None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def probe_host_ports(host, ports=None, timeout=1.5):
+    """
+    Оценка задержки до сервера по открытым TCP-портам.
+
+    Возвращает (ms, port) лучшего ответа или (None, None). Нужна для
+    AmneziaWG/WireGuard: их порт UDP, ICMP часто закрыт, а цифра в колонке
+    «Пинг» всё равно нужна, чтобы выбирать сервер.
+    """
+    best = (None, None)
+    for port in (ports or TCP_PROBE_PORTS):
+        ms = tcp_ping_port(host, port, timeout=timeout)
+        if ms is None:
+            continue
+        if best[0] is None or ms < best[0]:
+            best = (ms, port)
+    return best
