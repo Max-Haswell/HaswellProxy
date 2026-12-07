@@ -1175,8 +1175,8 @@ class App(tk.Tk):
                    "рекламы). «DNS, мс» — минимум из 3 настоящих запросов, «Пинг, мс» — TCP:53, "
                    "как ping в консоли, DoH — когда UDP режут. Проверка стартует сама. "
                    "Кнопка «Сортировка» ставит наверх компании с самым низким пингом. "
-                   "Строка «DNS на этом компьютере» показывает, какой DNS сейчас прописан "
-                   "в системе и сколько до него миллисекунд.")
+                   "Ниже видно, какой DNS прописан в системе (обычно адрес роутера), какой DNS "
+                   "реально отвечает — сервер провайдера — и кто ваш провайдер, с задержкой до него.")
         top.pack(fill="x", padx=12, pady=(12, 8))
 
         bar = tk.Frame(top.body, bg=C.bg2)
@@ -1202,11 +1202,12 @@ class App(tk.Tk):
                                    bg=C.bg2, fg=C.tx1, font=("Segoe UI", 9))
         self.dns_status.pack(anchor="w", pady=(10, 0))
 
-        # какой DNS сейчас прописан на этом компьютере и сколько до него
+        # какой DNS прописан в системе, какой DNS у провайдера и кто провайдер
         self._dns_local = []
         self.lbl_dns_local = tk.Label(top.body, text="DNS на этом компьютере: проверяю…",
-                                      bg=C.bg2, fg=C.acc, font=("Segoe UI", 9))
-        self.lbl_dns_local.pack(anchor="w", pady=(4, 0))
+                                      bg=C.bg2, fg=C.acc, font=("Segoe UI", 9),
+                                      justify="left", anchor="w")
+        self.lbl_dns_local.pack(anchor="w", fill="x", pady=(4, 0))
 
         tbl = Card(self.tab_dns, "Результаты",
                    "клик по компании — свернуть или развернуть её серверы. "
@@ -1284,42 +1285,37 @@ class App(tk.Tk):
 
         def worker():
             try:
-                rows = DNSMOD.check_system_dns()
+                report = DNSMOD.dns_report()
             except Exception as e:
-                rows = []
+                report = {"local": [], "resolver": None, "isp": None}
                 self.log("DNS компьютера: не удалось проверить (%s)" % str(e)[:60])
-            self.ui(lambda: self._dns_local_apply(rows))
+            self.ui(lambda: self._dns_local_apply(report))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _dns_local_apply(self, rows):
+    def _dns_local_apply(self, report):
         self._dns_local_busy = False
-        self._dns_local = rows or []
+        report = report or {}
+        self._dns_local = report.get("local") or []
+        self._dns_report = report
+
         lbl = getattr(self, "lbl_dns_local", None)
         if lbl is None:
             return
-        if not self._dns_local:
-            lbl.configure(text="DNS на этом компьютере: не удалось определить "
-                               "(нужен доступ к настройкам сети)")
-            self._dns_redraw()
-            return
-        parts = []
-        for r in self._dns_local:
-            if r.get("ms") is not None:
-                text = "%s — DNS %.0f мс" % (r["ip"], r["ms"])
-                if r.get("tcp_ms") is not None:
-                    text += ", пинг %.0f мс" % r["tcp_ms"]
-            elif r.get("tcp_ms") is not None:
-                text = "%s — пинг %.0f мс" % (r["ip"], r["tcp_ms"])
-            else:
-                text = "%s — нет ответа" % r["ip"]
-            parts.append(text)
-        lbl.configure(text="DNS на этом компьютере: " + "; ".join(parts))
-        self.log("DNS компьютера: " + "; ".join(parts))
+        lines = DNSMOD.dns_report_lines(report)
+        if not lines:
+            lines = ["DNS на этом компьютере: не удалось определить"]
+        lbl.configure(text="\n".join(lines))
+        for line in lines:
+            self.log(line)
         self._dns_redraw()
 
     def _dns_local_ips(self):
-        return set(r.get("ip") for r in getattr(self, "_dns_local", []) if r.get("ip"))
+        ips = set(r.get("ip") for r in getattr(self, "_dns_local", []) if r.get("ip"))
+        resolver = (getattr(self, "_dns_report", None) or {}).get("resolver") or {}
+        if resolver.get("ip"):
+            ips.add(resolver["ip"])
+        return ips
 
     def _dns_sort_label(self):
         """Надпись на кнопке сортировки: что включено сейчас."""

@@ -658,6 +658,34 @@ async def main(total=0):
                                      notes_mod.next_version("2", ""),
                                      notes_mod.next_version("2", "v3")))
 
+    # ---- 24. DNS провайдера: разбор ответа whoami и строки отчёта ----
+    import struct as _struct
+
+    def _dns_answer(ip, qname="whoami.akamai.net"):
+        q = b""
+        for part in qname.split("."):
+            q += bytes([len(part)]) + part.encode()
+        q += b"\x00" + _struct.pack("!HH", 1, 1)
+        header = _struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 1, 0, 0)
+        answer = b"\xc0\x0c" + _struct.pack("!HHIH", 1, 1, 60, 4) + socket.inet_aton(ip)
+        return header + q + answer
+
+    parsed_a = dnsmod.parse_a_records(_dns_answer("203.0.113.7"))
+    report = {
+        "local": [{"ip": "192.168.1.1", "ms": None, "tcp_ms": 2.0, "private": True, "err": ""}],
+        "resolver": {"ip": "213.180.204.213", "ms": 12.0, "tcp_ms": 11.0,
+                     "provider": {"isp": "Ростелеком", "as": "AS12389"}},
+        "isp": {"ip": "82.162.60.67", "provider": {"isp": "Ростелеком", "as": "AS12389"}},
+    }
+    lines = dnsmod.dns_report_lines(report)
+    ok("24. DNS провайдера: разбор ответа whoami.akamai.net и строки отчёта",
+       parsed_a == ["203.0.113.7"]
+       and len(lines) == 3
+       and "роутер" in lines[0]
+       and "213.180.204.213" in lines[1] and "Ростелеком" in lines[1]
+       and "82.162.60.67" in lines[2],
+       " | ".join(lines)[:110])
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

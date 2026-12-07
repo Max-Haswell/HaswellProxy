@@ -545,6 +545,246 @@ def system_dns_servers():
     return []
 
 
+_HTTP_UA = {"User-Agent": "HaswellProxy/5 (+https://github.com/Max-Haswell/HaswellProxy)"}
+_provider_cache = {}
+
+
+def is_private_ip(ip):
+    """Адрес из домашней сети (роутер, 192.168.x.x) — за ним прячется настоящий DNS."""
+    try:
+        return ipaddress.ip_address(str(ip)).is_private
+    except ValueError:
+        return False
+
+
+def ip_provider(ip, timeout=4.0):
+    """
+    Провайдер и AS по IP: ip-api.com, при отказе — ipinfo.io.
+    Возвращает {"isp", "as", "country", "code"} — что удалось узнать.
+    """
+    ip = (ip or "").strip()
+    if not ip:
+        return {}
+    if ip in _provider_cache:
+        return _provider_cache[ip]
+
+    info = {}
+    try:
+        url = ("http://ip-api.com/json/%s?"
+               "fields=status,country,countryCode,isp,org,as&lang=ru" % ip)
+        req = urllib.request.Request(url, headers=_HTTP_UA)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        if data.get("status") == "success":
+            info = {
+                "isp": data.get("isp") or data.get("org") or "",
+                "as": data.get("as") or "",
+                "country": data.get("country") or "",
+                "code": data.get("countryCode") or "",
+            }
+    except Exception:
+        info = {}
+
+    if not info.get("isp"):
+        try:
+            req = urllib.request.Request("https://ipinfo.io/%s/json" % ip, headers=_HTTP_UA)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            org = data.get("org") or ""
+            asn, _, name = org.partition(" ")
+            info = {"isp": name or org, "as": asn if asn.upper().startswith("AS") else "",
+                    "country": "", "code": data.get("country") or ""}
+        except Exception:
+            info = {}
+
+    _provider_cache[ip] = info
+    return info
+
+
+def _skip_dns_name(data, i):
+    """Пропускает имя в DNS-пакете (с учётом сжатия) и возвращает новую позицию."""
+    while i < len(data):
+        length = data[i]
+        if length == 0:
+            return i + 1
+        if length & 0xC0 == 0xC0:
+            return i + 2
+        i += 1 + length
+    return i
+
+
+def parse_a_records(data):
+    """Все IPv4 из ответа DNS (раздел Answer)."""
+    if not data or len(data) < 12:
+        return []
+    qdcount, ancount = struct.unpack("!HH", data[4:8])
+    i = 12
+    for _ in range(qdcount):
+        i = _skip_dns_name(data, i) + 4
+    found = []
+    for _ in range(ancount):
+        i = _skip_dns_name(data, i)
+        if i + 10 > len(data):
+            break
+        rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", data[i:i + 10])
+        i += 10
+        rdata = data[i:i + rdlen]
+        i += rdlen
+        if rtype == 1 and rdlen == 4:
+            found.append(socket.inet_ntoa(rdata))
+    return found
+
+
+def _ask_resolver(server, qname, timeout=3.0):
+    """Спрашивает DNS-сервер системы, какой адрес у qname (через него видно резолвер)."""
+    tid, query = build_query(qname, 1)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(query, (server, DNS_PORT))
+        data, _addr = sock.recvfrom(4096)
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+    if len(data) < 12 or struct.unpack("!H", data[:2])[0] != tid:
+        return ""
+    for ip in parse_a_records(data):
+        if not is_private_ip(ip):
+            return ip
+    return ""
+
+
+def detect_resolver(timeout=3.0):
+    """
+    Настоящий DNS-сервер провайдера.
+
+    Хитрость: спрашиваем у системного DNS имя `whoami.akamai.net` — Akamai отвечает
+    адресом того резолвера, который к нему пришёл. Так за домашним роутером виден
+    именно DNS провайдера, а не 192.168.x.x. Резерв — сервис edns.ip-api.com.
+    """
+    servers = system_dns_servers()
+    for name in ("whoami.akamai.net", "whoami.ds.akahelp.net"):
+        for server in servers:
+            ip = _ask_resolver(server, name, timeout)
+            if ip:
+                return {"ip": ip, "via": name}
+
+    # резерв: HTTP-сервис, который тоже видит адрес резолвера
+    try:
+        req = urllib.request.Request("https://edns.ip-api.com/json", headers=_HTTP_UA)
+        with urllib.request.urlopen(req, timeout=max(timeout, 4.0)) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        ip = ((data.get("dns") or {}).get("ip") or "").strip()
+        if ip:
+            return {"ip": ip, "via": "edns.ip-api.com"}
+    except Exception:
+        pass
+    return None
+
+
+def _latency(ip, timeout=1.2):
+    """Задержка до конкретного DNS: сначала настоящий запрос, потом TCP:53."""
+    ms = tcp_ms = None
+    try:
+        ms, _err, _samples = measure_udp(ip, timeout=timeout, rounds=2)
+    except Exception:
+        pass
+    try:
+        tcp_ms, _err = ping_dns_tcp(ip, timeout=timeout)
+    except Exception:
+        pass
+    return ms, tcp_ms
+
+
+def dns_report(timeout=1.2, deep=True):
+    """
+    Что реально происходит с DNS на этом компьютере.
+
+    local    — что прописано в системе (обычно адрес роутера);
+    resolver — DNS провайдера, который отвечает на запросы (виден из интернета);
+    isp      — провайдер интернета по внешнему IP.
+    """
+    report = {"local": [], "resolver": None, "isp": None}
+
+    for row in check_system_dns(timeout=timeout):
+        row["private"] = is_private_ip(row["ip"])
+        report["local"].append(row)
+
+    if not deep:
+        return report
+
+    resolver = detect_resolver()
+    if resolver:
+        if not is_private_ip(resolver["ip"]):
+            ms, tcp_ms = _latency(resolver["ip"], timeout=timeout)
+            resolver["ms"] = ms
+            resolver["tcp_ms"] = tcp_ms
+            resolver["provider"] = ip_provider(resolver["ip"])
+        else:
+            resolver["ms"] = resolver["tcp_ms"] = None
+            resolver["provider"] = {}
+        report["resolver"] = resolver
+
+    try:
+        my_ip = get_my_ip(timeout=4.0)
+    except Exception:
+        my_ip = ""
+    if my_ip:
+        report["isp"] = {"ip": my_ip, "provider": ip_provider(my_ip)}
+    return report
+
+
+def dns_report_lines(report):
+    """Строки для интерфейса: система, DNS провайдера, провайдер интернета."""
+    report = report or {}
+    lines = []
+
+    local = report.get("local") or []
+    if local:
+        parts = []
+        for r in local:
+            text = r.get("ip") or "?"
+            if r.get("private"):
+                text += " (роутер/локальный)"
+            if r.get("ms") is not None:
+                text += " — DNS %.0f мс" % r["ms"]
+            elif r.get("tcp_ms") is not None:
+                text += " — пинг %.0f мс" % r["tcp_ms"]
+            else:
+                text += " — нет ответа"
+            parts.append(text)
+        lines.append("В системе прописано: " + "; ".join(parts))
+    else:
+        lines.append("В системе прописано: не удалось определить")
+
+    resolver = report.get("resolver")
+    if resolver:
+        text = "DNS провайдера: %s" % resolver.get("ip")
+        if resolver.get("ms") is not None:
+            text += " — DNS %.0f мс" % resolver["ms"]
+        elif resolver.get("tcp_ms") is not None:
+            text += " — пинг %.0f мс" % resolver["tcp_ms"]
+        prov = resolver.get("provider") or {}
+        if prov.get("isp"):
+            text += " · " + prov["isp"]
+        if prov.get("as"):
+            text += " (%s)" % prov["as"]
+        lines.append(text)
+    else:
+        lines.append("DNS провайдера: не удалось определить (сервис проверки не ответил)")
+
+    isp = report.get("isp")
+    if isp:
+        prov = isp.get("provider") or {}
+        text = "Провайдер интернета: " + (prov.get("isp") or "не определён")
+        if prov.get("as"):
+            text += " (%s)" % prov["as"]
+        text += " · ваш IP " + str(isp.get("ip") or "?")
+        lines.append(text)
+    return lines
+
+
 def check_system_dns(timeout=1.2):
     """
     DNS этого компьютера + задержка до каждого: настоящий запрос и TCP:53.
