@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Установщик HaswellProxy (WiX v3).
+
+  Что делает:
+    * копирует программу в C:\Program Files\HaswellProxy (x64);
+    * создаёт ярлык в меню «Пуск» (и на рабочем столе);
+    * появляется в «Программы и компоненты» / «Установка и удаление программ»,
+      удаляется штатно, без остатков;
+    * при обновлении (новая версия MSI) старую версию снимает сам.
+
+  Собирается: installer\build_msi.ps1 (candle → light).
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="HaswellProxy"
+           Language="1049"
+           Version="$(var.Version)"
+           Manufacturer="HaswellProxy"
+           UpgradeCode="B7C4E1A2-9F3D-4C5E-8A61-2D7F0B9C3E14">
+
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perMachine"
+             Platform="x64"
+             Description="Обход замедлений и блокировок, общий прокси для телефона" />
+
+    <MajorUpgrade DowngradeErrorMessage="Уже установлена более новая версия HaswellProxy. Удалите её через «Программы и компоненты»." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Обход замедлений, блокировок и общий прокси для телефона" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="HaswellProxy">
+
+          <Component Id="MainExe" Guid="*" Win64="yes">
+            <File Id="MainExe" Source="HaswellProxy.exe" KeyPath="yes">
+              <Shortcut Id="StartMenuShortcut"
+                        Directory="ProgramMenuDir"
+                        Name="HaswellProxy"
+                        WorkingDirectory="INSTALLFOLDER"
+                        Icon="AppIcon"
+                        Advertise="yes" />
+              <Shortcut Id="DesktopShortcut"
+                        Directory="DesktopFolder"
+                        Name="HaswellProxy"
+                        WorkingDirectory="INSTALLFOLDER"
+                        Icon="AppIcon"
+                        Advertise="yes" />
+            </File>
+          </Component>
+
+          <Component Id="Docs" Guid="*" Win64="yes">
+            <File Id="Readme" Source="README.md" />
+          </Component>
+
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ProgramMenuDir" Name="HaswellProxy">
+          <Component Id="StartMenuFolder" Guid="*" Win64="yes">
+            <RemoveFolder Id="RemoveStartMenuDir" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\HaswellProxy" Name="StartMenu"
+                           Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+
+      <Directory Id="DesktopFolder" />
+    </Directory>
+
+    <Feature Id="Main" Title="HaswellProxy" Level="1">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="Docs" />
+      <ComponentRef Id="StartMenuFolder" />
+    </Feature>
+
+    <UIRef Id="WixUI_InstallDir" />
+  </Product>
+</Wix>

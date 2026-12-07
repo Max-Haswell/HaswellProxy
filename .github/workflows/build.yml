@@ -49,50 +49,46 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name HaswellProxy --icon src\icon.ico --add-data src\haswell_engine.py;. --add-data src\dns_servers.py;. --add-data src\amnezia_finder.py;. --add-data src\relay_proxy.py;. --add-data src\geoip.py;. --add-data src\share_card.py;. --add-data src\portforward.py;. --add-data src\amnezia_lookup.py;. --add-data src\groups.json;. --add-data src\icon.png;. --add-data VERSION;. src\gui\haswell_gui.py
           move /y dist\HaswellProxy.exe HaswellProxy.exe
 
-      # Упаковка на Python: PowerShell 5.1 ломает кириллические имена файлов.
-      - name: Pack release archive
+      # Портативный архив: только то, что нужно для запуска без установки.
+      # Основной способ — MSI (шаг ниже): Пуск, ярлык, удаление через «Программы и компоненты».
+      - name: Pack portable archive
         shell: python
         run: |
-          import datetime, glob, os, sys, zipfile
+          import os, sys, zipfile
 
           # Консоль Windows-раннера не в UTF-8: без этого print падает на кириллице.
           sys.stdout.reconfigure(encoding="utf-8", errors="replace")
           sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
           version = "${{ steps.notes.outputs.version }}"
-          build_info = "\n".join([
-              "HaswellProxy " + version,
-              "сборка от " + datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M") + " UTC",
-              "коммит:  ${{ github.sha }}",
-              "ветка:   ${{ github.ref_name }}",
-              "сборка:  #${{ github.run_number }}",
-              "",
-              "Запуск: двойной клик по HaswellProxy.exe",
-              "Python и установка не нужны - программа самодостаточна.",
-          ]) + "\n"
-          with open("BUILD.txt", "w", encoding="utf-8") as f:
-              f.write(build_info)
-
-          members = ["HaswellProxy.exe", "START.bat", "README.md", "BUILD.txt"]
-          members += [f for f in glob.glob("*.txt")
-                      if f not in ("BUILD.txt", "GIT-GITHUB.txt")]
+          members = ["HaswellProxy.exe", "README.md", "КАК-ЗАПУСТИТЬ.txt"]
 
           missing = [m for m in members if not os.path.exists(m)]
           if missing:
               raise SystemExit("не найдены файлы: %s" % missing)
 
-          with zipfile.ZipFile("HaswellProxy.zip", "w", zipfile.ZIP_DEFLATED) as z:
+          with zipfile.ZipFile("HaswellProxy-portable.zip", "w", zipfile.ZIP_DEFLATED) as z:
               for m in members:
                   z.write(m)
 
-          print("HaswellProxy %s -> HaswellProxy.zip: %s" % (version, ", ".join(members)))
+          print("HaswellProxy %s -> HaswellProxy-portable.zip: %s"
+                % (version, ", ".join(members)))
+
+      # Установщик: C:\Program Files\HaswellProxy, ярлык в «Пуск», удаление через Windows.
+      - name: Build MSI installer
+        shell: pwsh
+        run: |
+          ./installer/build_msi.ps1 -Version "${{ steps.notes.outputs.version }}.0.0" `
+                                    -OutFile "HaswellProxy-Setup.msi"
+          Get-Item "HaswellProxy-Setup.msi" | Format-List Name,Length
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: HaswellProxy-${{ steps.notes.outputs.version }}
           path: |
-            HaswellProxy.zip
+            HaswellProxy-Setup.msi
+            HaswellProxy-portable.zip
             release_notes.md
           if-no-files-found: error
 
@@ -101,7 +97,9 @@ jobs:
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
-          files: HaswellProxy.zip
+          files: |
+            HaswellProxy-Setup.msi
+            HaswellProxy-portable.zip
 
   # ------------------------------------------------------------------ Android
   # APK-клиент: телефон → общий прокси на ПК → сервер Amnezia.
@@ -224,5 +222,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           make_latest: ${{ github.ref == 'refs/heads/main' && 'true' || 'false' }}
           files: |
-            dist/HaswellProxy.zip
+            dist/HaswellProxy-Setup.msi
+            dist/HaswellProxy-portable.zip
             dist/HaswellProxy-Android.apk

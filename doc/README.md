@@ -1,4 +1,4 @@
-# HaswellProxy v3 — одна программа: обход замедлений, блокировок и общий прокси
+# HaswellProxy v4 — одна программа: обход замедлений, блокировок и общий прокси
 
 Умный маршрут для каждого сайта: **напрямую → обход DPI → прокси с лучшим пингом**,
 плюс **общий прокси для телефона** (WhatsApp/Telegram). Всё в одном окне, на русском,
@@ -11,8 +11,9 @@
 
 ## Быстрый старт
 
-1. Распакуй архив в любую папку.
-2. **Готовый exe:** двойной клик `build_exe.bat` — через 1–3 минуты рядом появится
+1. `HaswellProxy-Setup.msi` — обычная установка в `C:\Program Files\HaswellProxy`,
+   удаление через «Программы и компоненты». Нужен portable-вариант — распакуйте архив.
+2. **Готовый exe из исходников:** двойной клик `build_exe.bat` — через 1–3 минуты рядом появится
    `HaswellProxy.exe` (самодостаточный, Python не нужен на других компьютерах).
    **Без сборки:** двойной клик `run_gui.bat` (нужен [Python 3.8+](https://www.python.org/downloads/windows/),
    галочка «Add python.exe to PATH»).
@@ -99,7 +100,7 @@
   есть поля логина/пароля для SOCKS5, используйте их при пробросе наружу.
 
 ### Приложение для Android (APK) — весь трафик телефона через этот прокси
-В релизе рядом с `HaswellProxy.zip` лежит **`HaswellProxy-Android.apk`**.
+В релизе рядом с установщиком лежит **`HaswellProxy-Android.apk`**.
 ```
 телефон (весь трафик или выбранные приложения)
         │  VpnService
@@ -183,7 +184,8 @@ Workflow `.github/workflows/build.yml` собирает **готовый арх�
 ```
 git push
    → GitHub Actions: build-exe (сборка exe и APK параллельно)
-   → 3-5 минут: релиз HaswellProxy <версия> с HaswellProxy.zip и HaswellProxy-Android.apk
+   → 3-5 минут: релиз HaswellProxy vN с HaswellProxy-Setup.msi,
+     HaswellProxy-portable.zip и HaswellProxy-Android.apk
 ```
 
 **Номер версии — простой счётчик релизов: сколько релизов выпущено, такой и номер.**
@@ -205,9 +207,12 @@ feat: добавлен выбор стратегии фрагментации
 
 **Как забрать готовую программу:**
 - [Releases](https://github.com/Max-Haswell/HaswellProxy/releases) → последний релиз →
-  **HaswellProxy.zip** в Assets. Скачать → распаковать → запустить `HaswellProxy.exe`.
+  **`HaswellProxy-Setup.msi`** в Assets: установка в `C:\Program Files\HaswellProxy`,
+  ярлык в «Пуск», удаление через «Программы и компоненты».
+  Без установки: **`HaswellProxy-portable.zip`** → распаковать → запустить exe.
 - Нужна конкретная сборка — вкладка Actions → `build-exe` → нужный запуск →
   Artifacts → `HaswellProxy-<версия>` (хранится 90 дней, нужен вход в GitHub).
 
-Внутри архива: `HaswellProxy.exe`, `START.bat`, `README.md`, `КАК-ЗАПУСТИТЬ.txt`
-и `BUILD.txt` — из какого коммита и когда собрано.
+В портативном архиве только нужное: `HaswellProxy.exe`, `README.md` и
+`КАК-ЗАПУСТИТЬ.txt`. Настройки portable-версии лежат рядом с exe, а после установки
+из MSI — в `%APPDATA%\HaswellProxy` (в `Program Files` писать нельзя без прав админа).

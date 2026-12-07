@@ -41,10 +41,45 @@ APP_DIR = os.path.dirname(sys.executable) if FROZEN else ROOT
 RES_DIR = getattr(sys, "_MEIPASS", ROOT) if FROZEN else ROOT
 
 ENGINE_PATH = os.path.join(RES_DIR, "haswell_engine.py")
-CONFIG_PATH = os.path.join(APP_DIR, "haswellproxy.json")
 ICON_PATH = os.path.join(RES_DIR, "icon.png")
 
 APP_TITLE = "HaswellProxy"
+
+
+def _dir_writable(path):
+    """Можно ли писать в папку (в C:\Program Files обычный пользователь — нет)."""
+    probe = os.path.join(path, ".haswell-write-test")
+    try:
+        with open(probe, "wb") as f:
+            f.write(b"1")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def default_config_path():
+    """
+    Конфиг рядом с exe, если туда можно писать (portable-режим и папка из архива).
+    После установки через MSI exe лежит в C:\Program Files\HaswellProxy — там писать
+    нельзя, поэтому конфиг уезжает в %APPDATA%\HaswellProxy.
+    """
+    portable = os.path.join(APP_DIR, "haswellproxy.json")
+    if os.path.exists(portable) or _dir_writable(APP_DIR):
+        return portable
+
+    base = (os.environ.get("APPDATA")
+            or os.environ.get("XDG_CONFIG_HOME")
+            or os.path.join(os.path.expanduser("~"), ".config"))
+    folder = os.path.join(base, "HaswellProxy")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return portable
+    return os.path.join(folder, "haswellproxy.json")
+
+
+CONFIG_PATH = default_config_path()
 
 
 def read_version():
@@ -2410,8 +2445,21 @@ class App(tk.Tk):
 
     def _save_cfg(self):
         self.cfg["pac_mode"] = self.cfg.get("pac_mode", "smart")
-        with open(self.cfg_path, "w", encoding="utf-8") as f:
-            json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+        try:
+            with open(self.cfg_path, "w", encoding="utf-8") as f:
+                json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            # например, exe в Program Files без прав: пишем в профиль пользователя
+            fallback = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")),
+                                    "HaswellProxy", "haswellproxy.json")
+            try:
+                os.makedirs(os.path.dirname(fallback), exist_ok=True)
+                with open(fallback, "w", encoding="utf-8") as f:
+                    json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+                self.cfg_path = fallback
+                self.log("Настройки сохранены в %s" % fallback)
+            except OSError:
+                self.log("Не удалось сохранить настройки: %s" % e)
 
     # ---------------- действия: Amnezia ----------------
     def _import_amnezia(self):
