@@ -4,14 +4,14 @@
 make_release_notes.py — готовит описание релиза HaswellProxy.
 
 Что делает:
-  1. берёт базовую версию из файла VERSION и добавляет номер сборки;
+  1. считает номер релиза: сколько релизов выпущено, такой и номер (v1, v2, v3…);
   2. собирает коммиты от предыдущего релиза до текущего;
   3. раскладывает их по разделам на русском, каждый пункт со ссылкой на коммит;
   4. пишет release_notes.md и (по флагу) outputs для GitHub Actions.
 
 Примеры:
   python3 tools/make_release_notes.py --build-number 12 --out release_notes.md
-  python3 tools/make_release_notes.py --version 4.3.0 --out notes.md --github-output
+  python3 tools/make_release_notes.py --version 7 --out notes.md --github-output
 """
 
 import argparse
@@ -79,38 +79,37 @@ def _nums(value):
 
 
 def last_release_tag():
-    """Самый свежий релизный тег (v4.2.4, v4.2.3 …)."""
+    """Самый свежий релизный тег (v7, v6 … — нумерация простая, по числу релизов)."""
     tags = [t for t in git("tag", "--list", "v[0-9]*", "--sort=-v:refname").splitlines() if t]
-    return tags[0] if tags else ""
+    numbers = [_flat_number(t) for t in tags]
+    numbers = [n for n in numbers if n]
+    return ("v%d" % max(numbers)) if numbers else ""
 
 
-def next_version(base, last_tag):
+def _flat_number(value):
+    """Номер релиза из тега или VERSION: v7 → 7, '7' → 7, старое 4.2.5 → None."""
+    text = (value or "").strip().lstrip("vV")
+    return int(text) if text.isdigit() else None
+
+
+def release_numbers():
+    """Все номера релизов, которые видно в репозитории (теги вида v7)."""
+    tags = git("tag", "--list", "v[0-9]*").splitlines()
+    return [n for n in (_flat_number(t) for t in tags) if n]
+
+
+def next_version(base, last_tag=""):
     """
-    Версия следующего релиза.
+    Версия следующего релиза — просто счётчик: сколько релизов выпущено, такой и номер.
 
-    Правило простое: каждый релиз увеличивает последнее число на единицу
-    (4.2.3 → 4.2.4 → 4.2.5 …). Если в VERSION записана версия выше последнего
-    тега (например 4.3.0 против 4.2.7) — берётся она: это ручное повышение.
+    Первый релиз — v1, третий — v3, и так далее: каждый релиз ровно +1, без
+    пропусков. Берём максимум из того, что реально выпущено (теги vN) и что
+    записано в VERSION, и прибавляем единицу. Если сборка упала, тег не создался,
+    и номер не сгорает — следующий релиз получит тот же.
     """
-    base = (base or "").strip().lstrip("v")
-    last = (last_tag or "").strip().lstrip("v")
-
-    if not last:
-        return base or "1.0.0"
-
-    lp = _nums(last)
-    bp = _nums(base)
-    if not lp:
-        return base or "1.0.0"
-
-    def norm(p):
-        return (p + [0, 0, 0])[:3]
-
-    last3 = norm(lp)
-    base3 = norm(bp) if bp else [0, 0, 0]
-    if tuple(base3) > tuple(last3):
-        return base
-    return "%d.%d.%d" % (last3[0], last3[1], last3[2] + 1)
+    numbers = [n for n in (_flat_number(base), _flat_number(last_tag)) if n]
+    numbers += release_numbers()
+    return str(max(numbers) + 1 if numbers else 1)
 
 
 def collect_commits(prev, limit_if_no_prev=40):
@@ -275,7 +274,7 @@ def main():
             with open(out_path, "a", encoding="utf-8") as f:
                 f.write("version=%s\n" % version)
                 f.write("tag=%s\n" % tag)
-                f.write("title=HaswellProxy %s\n" % version)
+                f.write("title=HaswellProxy v%s\n" % version)
                 f.write("has_changes=%s\n" % ("true" if commits else "false"))
 
 

@@ -635,6 +635,29 @@ async def main(total=0):
        and resolv_ips == ["9.9.9.9", "fe80::1"],
        "ru=%s en=%s" % (ru_ips, en_ips))
 
+    # ---- 23. нумерация версий: счётчик релизов, v1/v2/v3, без пропусков ----
+    import importlib.util as _ilu2
+    _spec = _ilu2.spec_from_file_location(
+        "hp_notes", os.path.join(HERE, "..", "tools", "make_release_notes.py"))
+    notes_mod = None
+    if _spec is not None:
+        try:
+            notes_mod = _ilu2.module_from_spec(_spec)
+            _spec.loader.exec_module(notes_mod)
+        except Exception:
+            notes_mod = None
+    if notes_mod is None:
+        ok("23. нумерация версий: v1, v2, v3 (счётчик релизов)", False, "нет tools/make_release_notes.py")
+    else:
+        ok("23. нумерация версий: v1, v2, v3 (счётчик релизов)",
+           notes_mod.next_version("", "") == "1"
+           and notes_mod.next_version("2", "") == "3"
+           and notes_mod.next_version("2", "v3") == "4"
+           and notes_mod.next_version("v7", "v9") == "10",
+           "1→%s, 2→%s, 2+v3→%s" % (notes_mod.next_version("", ""),
+                                     notes_mod.next_version("2", ""),
+                                     notes_mod.next_version("2", "v3")))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:
