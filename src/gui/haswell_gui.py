@@ -1594,12 +1594,16 @@ class App(tk.Tk):
         def row(r, label, value, color):
             tk.Label(grid, text=label, bg=C.bg2, fg=C.tx0, anchor="w",
                      font=("Segoe UI", 10, "bold")).grid(row=r, column=0, sticky="w", pady=4)
-            tk.Label(grid, text=value, bg=C.bg2, fg=color, anchor="w",
-                     font=("Consolas", 11)).grid(row=r, column=1, sticky="w", padx=(12, 0), pady=4)
+            lbl = tk.Label(grid, text=value, bg=C.bg2, fg=color, anchor="w",
+                           font=("Consolas", 11))
+            lbl.grid(row=r, column=1, sticky="w", padx=(12, 0), pady=4)
+            return lbl
 
-        row(0, "IP в домашней сети:", self.lan_ip, C.acc)
-        row(1, "Telegram → SOCKS5:", "%s : %d" % (self.lan_ip, self.relay_socks_port), C.acc2)
-        row(2, "WhatsApp → HTTP:", "%s : %d" % (self.lan_ip, self.relay_http_port), C.acc3)
+        self.lbl_relay_lan = row(0, "IP в домашней сети:", self.lan_ip, C.acc)
+        self.lbl_relay_tg = row(1, "Telegram → SOCKS5:",
+                                "%s : %d" % (self.lan_ip, self.relay_socks_port), C.acc2)
+        self.lbl_relay_wa = row(2, "WhatsApp → HTTP:",
+                                "%s : %d" % (self.lan_ip, self.relay_http_port), C.acc3)
 
         pubrow = tk.Frame(grid, bg=C.bg2)
         pubrow.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -1650,97 +1654,236 @@ class App(tk.Tk):
                    command=self._relay_from_amnezia).pack(side="left", padx=8)
 
         how = Card(body, "Пошаговая инструкция",
-                   "телефон должен быть в той же Wi-Fi сети, что и этот компьютер.")
+                   "выберите «где телефон» и «что настраиваем» — текст, адрес и порт "
+                   "подставятся сами. Для подключения извне нужен проброс портов на роутере.")
         how.pack(fill="both", expand=True, pady=(8, 4))
-        self.txt_relay_how = tk.Text(how.body, height=16, bg=C.bg0, fg=C.tx1, bd=0,
+        # Куда подключается телефон и какой тип прокси настраиваем —
+        # от этого зависят адрес, порт и весь текст инструкции.
+        optrow = tk.Frame(info.body, bg=C.bg2)
+        optrow.pack(fill="x", pady=(12, 0))
+        tk.Label(optrow, text="Где телефон:", bg=C.bg2, fg=C.tx0,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.var_relay_where = tk.StringVar(
+            value=(self.cfg.get("relay") or {}).get("where", "lan"))
+        for val, text in (("lan", "дома (Wi-Fi)"), ("wan", "извне (интернет)")):
+            ttk.Radiobutton(optrow, text=text, value=val, variable=self.var_relay_where,
+                            command=self._relay_refresh_how).pack(side="left", padx=(12, 0))
+
+        typerow = tk.Frame(info.body, bg=C.bg2)
+        typerow.pack(fill="x", pady=(8, 0))
+        tk.Label(typerow, text="Что настраиваем:", bg=C.bg2, fg=C.tx0,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.var_relay_type = tk.StringVar(value="Telegram · SOCKS5")
+        combo = ttk.Combobox(typerow, textvariable=self.var_relay_type, state="readonly",
+                             width=32, values=("Telegram · SOCKS5", "WhatsApp · HTTP",
+                                               "Браузер и весь телефон",
+                                               "Telegram · MTProto (свой сервер)"))
+        combo.pack(side="left", padx=(12, 8))
+        combo.bind("<<ComboboxSelected>>", lambda _e: self._relay_refresh_how())
+        ttk.Button(typerow, text="Скопировать", style="Small.TButton",
+                   command=self._copy_relay_instructions).pack(side="left", padx=4)
+
+        authrow = tk.Frame(info.body, bg=C.bg2)
+        authrow.pack(fill="x", pady=(8, 0))
+        tk.Label(authrow, text="Пароль для входа:", bg=C.bg2, fg=C.tx0,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.e_relay_user = ttk.Entry(authrow, width=14)
+        self._placeholder(self.e_relay_user, "логин")
+        self.e_relay_user.pack(side="left", padx=(12, 6))
+        self.e_relay_pass = ttk.Entry(authrow, width=14, show="•")
+        self._placeholder(self.e_relay_pass, "пароль")
+        self.e_relay_pass.pack(side="left", padx=6)
+        ttk.Button(authrow, text="Сохранить", style="Small.TButton",
+                   command=self._save_relay_auth).pack(side="left", padx=6)
+        tk.Label(authrow, text="пусто — без пароля (только для домашней сети)",
+                 bg=C.bg2, fg=C.tx2, font=("Segoe UI", 8)).pack(side="left", padx=(8, 0))
+
+        self.txt_relay_how = tk.Text(how.body, height=20, bg=C.bg0, fg=C.tx1, bd=0,
                                      highlightthickness=1, highlightbackground=C.line,
-                                     font=("Segoe UI", 9), wrap="word", padx=12, pady=10)
-        self.txt_relay_how.pack(fill="both", expand=True)
+                                     font=("Segoe UI", 10), wrap="word", padx=14, pady=12)
+        how_scroll = ttk.Scrollbar(how.body, orient="vertical",
+                                   style="Slim.Vertical.TScrollbar",
+                                   command=self.txt_relay_how.yview)
+        self.txt_relay_how.configure(yscrollcommand=how_scroll.set)
+        self.txt_relay_how.pack(side="left", fill="both", expand=True)
+        how_scroll.pack(side="right", fill="y")
+        self.txt_relay_how.tag_configure("h", font=("Segoe UI", 12, "bold"), foreground=C.acc)
+        self.txt_relay_how.tag_configure("step", font=("Segoe UI", 10, "bold"),
+                                         foreground=C.tx0)
+        self.txt_relay_how.tag_configure("mono", font=("Consolas", 10), foreground=C.acc2)
+        self.txt_relay_how.tag_configure("warn", foreground=C.warn)
+        self.txt_relay_how.tag_configure("mute", foreground=C.tx2)
         self._relay_refresh_how()
 
         # внешний IP определяем сразу при открытии программы — без кнопок
         self.after(400, lambda: self._detect_public_ip())
 
-    def _relay_instructions(self):
-        """Пошаговая инструкция с реальными данными этого прокси-сервера."""
-        ip = self.lan_ip
-        socks, http = self.relay_socks_port, self.relay_http_port
+    def _relay_target(self):
+        """Адрес для инструкции: свой в Wi-Fi или внешний. → (адрес, извне?, проблема)."""
+        where = getattr(self, "var_relay_where", None)
+        mode = where.get() if where else "lan"
         pub = self._public_ip()
+        if mode == "wan":
+            if pub:
+                return pub, True, ""
+            return self.lan_ip, False, ("Внешний IP ещё не определён — нажмите «Определить». "
+                                        "Пока показан адрес в домашней сети.")
+        return self.lan_ip, False, ""
 
-        tg_lan = SHARE.tg_link(ip, socks) if SHARE else "tg://socks"
-        tg_pub = SHARE.tg_link(pub, socks) if (SHARE and pub) else ""
+    def _relay_kind(self):
+        """Выбранный тип подключения → ключ (tg / wa / system / mtproto)."""
+        var = getattr(self, "var_relay_type", None)
+        label = var.get() if var else "Telegram · SOCKS5"
+        if label.startswith("WhatsApp"):
+            return "wa"
+        if label.startswith("Браузер"):
+            return "system"
+        if "MTProto" in label:
+            return "mtproto"
+        return "tg"
 
-        lines = [
-            "ШАГ 1. Запустить прокси",
-            "  Нажмите «▶ Запустить общий прокси». Внизу должно стать «Прокси запущен».",
-            "  Без живого сервера Amnezia с SOCKS-портом прокси не стартует — так и задумано:",
-            "  трафик телефона никогда не пойдёт напрямую через домашний интернет.",
-            "",
-            "ШАГ 2. Telegram (SOCKS5)",
-            "  Дома (телефон в той же Wi-Fi):",
-            "     Тип: SOCKS5      Сервер: %s      Порт: %d" % (ip, socks),
-            "  Настройки → Данные и память → Прокси → Добавить прокси → SOCKS5.",
-            "  Или откройте с телефона готовую ссылку:",
-            "     %s" % tg_lan,
-            "",
-            "ШАГ 3. WhatsApp (HTTP-прокси)",
-            "  В самом WhatsApp настройки прокси нет. Нужна обёртка:",
-            "     Every Proxy (F-Droid), Postern, NetGuard (premium) — или системный",
-            "     прокси Android: Wi-Fi → нужная сеть → «Изменить» → Прокси → Вручную.",
-            "  Данные нашего прокси:",
-            "     Тип: HTTP / HTTPS (CONNECT)",
-            "     Дома:     %s : %d" % (ip, http),
-            "",
-            "ШАГ 4. Проверить",
-            "  Откройте в браузере телефона https://2ip.ru — там должен быть IP сервера",
-            "  Amnezia, а не ваш домашний.",
-            "",
-            "Как идёт трафик",
-            "  телефон → этот компьютер (HaswellProxy) → сервер Amnezia → интернет.",
-            "  Прямого выхода нет: все соединения телефона уходят только в Amnezia.",
+    def _relay_instructions(self):
+        """Инструкция под выбранный вариант: адрес, порты, куда что вписать."""
+        socks, http = self.relay_socks_port, self.relay_http_port
+        addr, external, warn = self._relay_target()
+        kind = self._relay_kind()
+        running = bool(self._relay_thread and self._relay_thread.is_alive())
+        relay_cfg = self.cfg.get("relay") or {}
+        login = str(relay_cfg.get("username") or "")
+        password = str(relay_cfg.get("password") or "")
+        auth = ("логин: %s   пароль: %s" % (login, password)) if login else ""
+
+        blocks = [
+            ("h", "HaswellProxy — общий прокси"),
+            ("mute", "Адрес: %s (%s)" % (addr, "извне, через интернет" if external
+                                         else "в домашней Wi-Fi")),
+            ("mono", "SOCKS5  %s:%d      HTTP  %s:%d" % (addr, socks, addr, http)),
+            ("mute", "Состояние: " + ("работает" if running else
+                                      "не запущен — нажмите «▶ Запустить общий прокси»")),
         ]
+        if auth:
+            blocks.append(("mono", auth))
+        if warn:
+            blocks += [("warn", warn)]
+        blocks.append(("", ""))
 
-        if pub:
-            lines += [
-                "",
-                "Телефон вне дома (через интернет)",
-                "  Внешний IP определён: %s" % pub,
-                "  Telegram: SOCKS5  %s : %d" % (pub, socks),
-                "     %s" % tg_pub,
-                "  WhatsApp: HTTP    %s : %d" % (pub, http),
-                "  Нужен проброс TCP %d и %d на роутере — кнопка «Открыть порты"
-                % (socks, http),
-                "  на роутере» делает это через UPnP сама.",
+        if kind == "tg":
+            blocks += [
+                ("h", "Telegram через SOCKS5"),
+                ("step", "1. Telegram → Настройки → Данные и память → Прокси → Добавить прокси"),
+                ("step", "2. Тип: SOCKS5"),
+                ("mono", "   Сервер: %s" % addr),
+                ("mono", "   Порт:   %d" % socks),
+            ]
+            if login:
+                blocks += [("mono", "   Логин:  %s" % login),
+                           ("mono", "   Пароль: %s" % password)]
+            blocks += [
+                ("step", "3. Включите переключатель «Подключиться»"),
+                ("step", "4. Проверка: https://2ip.ru должен показать IP сервера Amnezia"),
+                ("", ""),
+                ("mute", "Готовая ссылка — откройте её на телефоне, Telegram сам добавит прокси:"),
+                ("mono", SHARE.tg_link(addr, socks, login, password) if SHARE else
+                 "tg://socks?server=%s&port=%d" % (addr, socks)),
+            ]
+        elif kind == "wa":
+            blocks += [
+                ("h", "WhatsApp через HTTP-прокси"),
+                ("mute", "WhatsApp не умеет SOCKS5, ему нужен HTTP (CONNECT). "
+                         "Порт медиа отдельный не нужен: фото, видео и звонки идут "
+                         "через тот же %d." % http),
+                ("step", "Вариант A — системный прокси Android:"),
+                ("mute", "  Wi-Fi → нужная сеть → «Изменить» → Дополнительно → Прокси → Вручную"),
+                ("mono", "   Host: %s" % addr),
+                ("mono", "   Port: %d" % http),
+                ("step", "Вариант B — сам WhatsApp (в новых версиях):"),
+                ("mute", "  Настройки → Хранилище и данные → Прокси → Использовать прокси"),
+                ("mono", "   Сервер: %s   Порт: %d" % (addr, http)),
+                ("step", "Вариант C — обёртка, если в WhatsApp нет поля прокси:"),
+                ("mute", "  Every Proxy (F-Droid), Postern или NetGuard (premium): "
+                         "тот же адрес и порт %d, тип HTTP/HTTPS." % http),
+                ("", ""),
+                ("warn", "Если WhatsApp пишет «не удалось подключиться» — проверьте, что "
+                         "общий прокси запущен, и (для мобильной сети) проброшены порты."),
+            ]
+        elif kind == "system":
+            blocks += [
+                ("h", "Браузер и весь телефон"),
+                ("step", "Windows (если нужно с этого же ПК):"),
+                ("mute", "  Параметры → Сеть и Интернет → Прокси → Вручную"),
+                ("mono", "   HTTP:   %s : %d" % (addr, http)),
+                ("step", "Firefox / Chrome с SOCKS5:"),
+                ("mono", "   SOCKS-узел: %s   порт %d   (SOCKS v5)" % (addr, socks)),
+                ("step", "Android (весь трафик):"),
+                ("mute", "  Wi-Fi → сеть → «Изменить» → Прокси → Вручную → %s:%d (HTTP)"
+                         % (addr, http)),
+                ("", ""),
+                ("mute", "Samsung/Android 12+: «Настройки → Подключения → Wi-Fi → "
+                         "Дополнительно» — там же ручной прокси."),
+            ]
+        else:  # mtproto
+            blocks += [
+                ("h", "Telegram через MTProto-прокси"),
+                ("warn", "MTProto — это отдельный протокол и отдельный сервер с секретом. "
+                         "HaswellProxy таким сервером не является: наш общий прокси — "
+                         "SOCKS5/HTTP, и Telegram прекрасно работает через SOCKS5 "
+                         "(выберите «Telegram · SOCKS5»)."),
+                ("step", "Если у вас есть свой MTProto-сервер (VPS + mtg / 3x-ui):"),
+                ("step", "1. Telegram → Данные и память → Прокси → Добавить прокси → MTProto"),
+                ("mono", "   Сервер: адрес вашего сервера"),
+                ("mono", "   Порт:   443 (обычно)"),
+                ("mono", "   Секрет: ee… (128 hex-символов)"),
+                ("step", "2. Секрет выдаёт панель сервера или @MTProxybot при регистрации "
+                         "своего сервера"),
+                ("", ""),
+                ("mute", "Чужой MTProto-прокси — это доверие его владельцу: он видит, "
+                         "какие сайты вы открываете в Telegram. Наш SOCKS5 через Amnezia "
+                         "приватнее: трафик уходит в ваш VPN."),
+            ]
+
+        # --- проброс портов и внешний доступ ---
+        blocks += [("", ""), ("h", "Подключение извне (телефон не дома)")]
+        if external:
+            blocks += [
+                ("step", "На роутере пробросьте на этот компьютер (%s):" % self.lan_ip),
+                ("mono", "   %d  TCP+UDP  →  %s:%d   (SOCKS5, UDP — для звонков)"
+                         % (socks, self.lan_ip, socks)),
+                ("mono", "   %d  TCP      →  %s:%d   (HTTP)" % (http, self.lan_ip, http)),
+                ("mute", "Подписи правил на роутере могут быть любыми: важно, что внешние "
+                         "порты %d и %d ведут на %s." % (socks, http, self.lan_ip)),
+                ("mute", "Внешний IP %s может меняться (динамический) — тогда нажмите "
+                         "«Определить» заново." % addr),
+                ("warn", "Открытый в интернет прокси без пароля может использовать кто "
+                         "угодно: задайте логин и пароль SOCKS5/HTTP в настройках."),
             ]
         else:
-            lines += [
-                "",
-                "Телефон вне дома (через интернет)",
-                "  Внешний IP пока не определён — нажмите «Определить» выше.",
-                "  После этого здесь появятся адреса и ссылка для подключения извне,",
-                "  плюс нужен проброс TCP %d и %d на роутере." % (socks, http),
+            blocks += [
+                ("mute", "Включите «извне (интернет)» выше — здесь появятся внешний адрес "
+                         "и точные правила проброса портов %d и %d." % (socks, http)),
             ]
-
-        lines += [
-            "",
-            "Безопасность",
-            "  Если пробрасываете порты наружу — задайте логин и пароль SOCKS5",
-            "  в настройках общего прокси, иначе им сможет воспользоваться кто угодно.",
-        ]
-        return "\n".join(lines)
+        return blocks
 
     def _relay_refresh_how(self):
-        """Перерисовывает текст инструкции (после смены IP или портов)."""
+        """Перерисовывает инструкцию, раскрашивая заголовки и адреса."""
         widget = getattr(self, "txt_relay_how", None)
         if widget is None:
             return
+        try:
+            self.cfg.setdefault("relay", {})["where"] = self.var_relay_where.get()
+            self._save_cfg()
+        except Exception:
+            pass
         widget.configure(state="normal")
         widget.delete("1.0", "end")
-        widget.insert("1.0", self._relay_instructions())
+        for tag, line in self._relay_instructions():
+            if tag:
+                widget.insert("end", line + "\n", tag)
+            else:
+                widget.insert("end", (line or "") + "\n")
         widget.configure(state="disabled")
 
     def _copy_relay_instructions(self):
-        text = self._relay_instructions()
+        text = "\n".join(line for _tag, line in self._relay_instructions()).strip()
         self.clipboard_clear()
         self.clipboard_append(text)
         self.log("Инструкция для телефона скопирована в буфер обмена")
@@ -1837,9 +1980,16 @@ class App(tk.Tk):
             self.btn_relay.configure(text="▶ Запустить общий прокси")
             self.lbl_relay_status.configure(text="Прокси остановлен.", fg=C.tx2)
             self.log("Общий прокси остановлен.")
+            self._relay_refresh_how()
             return
 
         if not self._relay_amnezia_ready():
+            return
+
+        # Порт мог остаться занятым от прежнего запуска: 10048 вместо трейсбека.
+        busy = [p for p in (self.relay_socks_port, self.relay_http_port)
+                if not ENGINE.port_is_free(p)]
+        if busy and not self._relay_choose_ports(busy):
             return
 
         import asyncio
@@ -1858,11 +2008,94 @@ class App(tk.Tk):
                 self._relay_loop.run_forever()
             except Exception as e:
                 err = str(e)
+                if "10048" in err or "address already in use" in err.lower():
+                    err = ("порт занят (10048). Закройте прежний общий прокси или "
+                           "другую копию HaswellProxy и запустите снова — "
+                           "или смените порты на вкладке «Общий прокси».")
+                self.log("Общий прокси: ошибка запуска — %s" % err)
                 self.ui(lambda: self.lbl_relay_status.configure(
                     text="Ошибка запуска: %s" % err, fg=C.bad))
 
         self._relay_thread = threading.Thread(target=run, daemon=True)
         self._relay_thread.start()
+
+    def _save_relay_auth(self):
+        """Сохранить логин/пароль прокси: без него нельзя открывать порты наружу."""
+        user = self._entry_value(self.e_relay_user)
+        pwd = self._entry_value(self.e_relay_pass)
+        relay = self.cfg.setdefault("relay", {})
+        if user and not pwd:
+            messagebox.showwarning("HaswellProxy", "Укажите и пароль — одного логина мало.")
+            return
+        if pwd and not user:
+            messagebox.showwarning("HaswellProxy", "Укажите и логин — одного пароля мало.")
+            return
+        relay["username"], relay["password"] = user, pwd
+        self._save_cfg()
+        if user:
+            self.log("Общий прокси: включена проверка логина/пароля (%s)" % user)
+            messagebox.showinfo(
+                "HaswellProxy",
+                "Пароль включён.\n\n"
+                "Telegram: SOCKS5 → сервер %s, порт %d, логин %s.\n"
+                "WhatsApp/браузер: HTTP → %s:%d, логин и пароль те же "
+                "(браузер спросит сам).\n\n"
+                "Новые настройки уже действуют — перезапускать прокси не нужно."
+                % (self.lan_ip, self.relay_socks_port, user,
+                   self.lan_ip, self.relay_http_port))
+        else:
+            self.log("Общий прокси: проверка логина/пароля выключена")
+        self._relay_refresh_how()
+
+    def _relay_choose_ports(self, busy):
+        """Порт(ы) заняты: предложить свободную пару и сохранить её в конфиг."""
+        pair = ENGINE.find_free_ports(self.relay_socks_port, self.relay_http_port)
+        if not pair:
+            self.log("Общий прокси: порты %s заняты, свободных рядом нет" % busy)
+            messagebox.showerror(
+                "HaswellProxy",
+                "Порты %s заняты другими программами, и свободных рядом нет.\n\n"
+                "Закройте программу, которая держит порт %d, и запустите снова."
+                % (", ".join(str(p) for p in busy), busy[0]))
+            return False
+
+        new_socks, new_http = pair
+        take = messagebox.askyesno(
+            "Порт занят",
+            "Порт %d уже занят.\n\n"
+            "Обычно это прежний запуск общего прокси или вторая копия HaswellProxy.\n\n"
+            "Взять свободные порты — SOCKS5 %d, HTTP %d?\n"
+            "Адреса для телефона поменяются, инструкция обновится сама."
+            % (busy[0], new_socks, new_http))
+        if not take:
+            self.log("Общий прокси: запуск отменён — порт %d занят" % busy[0])
+            messagebox.showinfo(
+                "HaswellProxy",
+                "Закройте программу, которая держит порт %d (часто это старая копия "
+                "HaswellProxy — проверьте Диспетчер задач), и нажмите «Запустить» снова."
+                % busy[0])
+            return False
+
+        self.relay_socks_port, self.relay_http_port = new_socks, new_http
+        relay = self.cfg.setdefault("relay", {})
+        relay["socks_port"], relay["http_port"] = new_socks, new_http
+        self._save_cfg()
+        self._relay_update_addresses()
+        self._relay_refresh_how()
+        self.log("Общий прокси: порты сменены на SOCKS5 %d, HTTP %d" % (new_socks, new_http))
+        return True
+
+    def _relay_update_addresses(self):
+        """Обновляет подписи адресов после смены портов."""
+        for attr, text in (("lbl_relay_lan", self.lan_ip),
+                           ("lbl_relay_tg", "%s : %d" % (self.lan_ip, self.relay_socks_port)),
+                           ("lbl_relay_wa", "%s : %d" % (self.lan_ip, self.relay_http_port))):
+            lbl = getattr(self, attr, None)
+            if lbl is not None:
+                try:
+                    lbl.configure(text=text)
+                except Exception:
+                    pass
 
     def _relay_started(self):
         st = self._relay_server.stats()
@@ -1873,6 +2106,7 @@ class App(tk.Tk):
             fg=C.ok)
         self._fill_relay_upstreams(st["upstreams"])
         self.log("Общий прокси запущен на %s" % st["lan_ip"])
+        self._relay_refresh_how()
         self._relay_tick()
 
     def _relay_tick(self):
@@ -1973,10 +2207,16 @@ class App(tk.Tk):
         tk.Label(iprow, text="(определяется автоматически; можно вписать вручную)",
                  bg=C.bg0, fg=C.tx2, font=("Segoe UI", 8)).pack(side="left")
 
-        box = tk.Text(win, bg=C.bg1, fg=C.tx1, bd=0, highlightthickness=1,
-                      highlightbackground=C.line, font=("Consolas", 9),
-                      wrap="word", padx=14, pady=12)
-        box.pack(fill="both", expand=True, padx=18, pady=10)
+        boxwrap = tk.Frame(win, bg=C.bg0)
+        boxwrap.pack(fill="both", expand=True, padx=18, pady=10)
+        box = tk.Text(boxwrap, bg=C.bg1, fg=C.tx1, bd=0, highlightthickness=1,
+                      highlightbackground=C.line, font=("Consolas", 10),
+                      wrap="word", padx=14, pady=12, height=20)
+        box_scroll = ttk.Scrollbar(boxwrap, orient="vertical",
+                                   style="Slim.Vertical.TScrollbar", command=box.yview)
+        box.configure(yscrollcommand=box_scroll.set)
+        box.pack(side="left", fill="both", expand=True)
+        box_scroll.pack(side="right", fill="y")
 
         def regenerate(*_):
             txt = SHARE.message(var_ip.get().strip(), self.relay_socks_port,
@@ -2508,11 +2748,15 @@ class App(tk.Tk):
         self._save_cfg()
         self._reload_amnezia_into_engine()
         self._fill_amnezia_table()
+        awg = (conf.get("awg") or "").strip()
         self.amn_status.configure(
-            text="Импортировано: %d, обновлено: %d (всего %d). Пингую…"
-                 % (added, updated, len(self.cfg["amnezia_servers"])))
+            text="Импортировано: %d, обновлено: %d (всего %d)%s. Пингую…"
+                 % (added, updated, len(self.cfg["amnezia_servers"]),
+                    (" · " + awg) if awg else ""))
         self.log("Amnezia: импортировано %d, обновлено %d из %s"
                  % (added, updated, os.path.basename(path)))
+        if awg:
+            self.log("Конфиг AmneziaWG прочитан целиком: %s" % awg)
         self._ping_amnezia_all()
 
     def _reload_amnezia_into_engine(self):
@@ -2800,12 +3044,40 @@ class App(tk.Tk):
             "  • если у сервера есть SOCKS-порт — прокси-фолбэк через лучший сервер.")
 
     def _launch_amnezia(self):
+        """
+        Ищем клиент Amnezia VPN в типовых местах.
+
+        Имя продукта — «Amnezia VPN», но папка установщика бывает и «AmneziaVPN»,
+        и «Amnezia VPN», поэтому проверяем оба варианта и оба Program Files,
+        плюс PATH и полный поиск по папкам с «Amnezia» в названии.
+        """
         candidates = [
+            r"C:\Program Files\Amnezia VPN\AmneziaVPN.exe",
             r"C:\Program Files\AmneziaVPN\AmneziaVPN.exe",
+            r"C:\Program Files (x86)\Amnezia VPN\AmneziaVPN.exe",
             r"C:\Program Files (x86)\AmneziaVPN\AmneziaVPN.exe",
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Amnezia VPN\AmneziaVPN.exe"),
             os.path.expandvars(r"%LOCALAPPDATA%\Programs\AmneziaVPN\AmneziaVPN.exe"),
+            os.path.expandvars(r"%LOCALAPPDATA%\Amnezia VPN\AmneziaVPN.exe"),
+            "/Applications/Amnezia VPN.app",
             "/Applications/AmneziaVPN.app",
+            "/usr/local/bin/amnezia-vpn",
         ]
+        found = shutil.which("AmneziaVPN") or shutil.which("AmneziaVPN.exe")
+        if found:
+            candidates.insert(0, found)
+        for root in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                     os.path.expandvars(r"%LOCALAPPDATA%\Programs")):
+            try:
+                for name in os.listdir(root):
+                    if "amnezia" in name.lower():
+                        for exe in ("AmneziaVPN.exe", "amnezia-vpn.exe", "AmneziaVPN"):
+                            path = os.path.join(root, name, exe)
+                            if os.path.exists(path) and path not in candidates:
+                                candidates.append(path)
+            except OSError:
+                continue
         for c in candidates:
             if c and os.path.exists(c):
                 try:
@@ -2813,13 +3085,19 @@ class App(tk.Tk):
                         subprocess.Popen(["open", c])
                     else:
                         subprocess.Popen([c])
-                    self.log("AmneziaVPN запущен: %s" % c)
+                    self.log("Amnezia VPN запущен: %s" % c)
                     return
                 except Exception as e:
                     self.log("Не удалось запустить Amnezia: %s" % e)
-        messagebox.showinfo("HaswellProxy",
-                            "AmneziaVPN не найден в стандартных местах.\n"
-                            "Запустите его вручную — проксиhop продолжит работать рядом.")
+        messagebox.showinfo(
+            "Amnezia VPN не найден",
+            "Клиент Amnezia VPN не найден в стандартных местах.\n\n"
+            "Что делать:\n"
+            "  • установите его с https://amnezia.org/ru/downloads и запустите снова;\n"
+            "  • или запустите вручную — HaswellProxy продолжит работать рядом;\n"
+            "  • или подключите сервер иначе: вкладка «Amnezia VPN» → «+ Добавить сервер» "
+            "и укажите адрес сервера с SOCKS-портом.\n\n"
+            "Импорт конфигов, пинг серверов и общий прокси работают и без клиента.")
 
     # ---------------- журнал ----------------
     def _log_hook(self):

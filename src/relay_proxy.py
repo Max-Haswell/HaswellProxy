@@ -594,6 +594,24 @@ class RelayServer:
         self.bytes_total = 0
         self.started_at = None
 
+    def _auth(self):
+        """Логин/пароль для клиентов прокси (пусто — без пароля)."""
+        return (str(self.relay.get("username") or ""),
+                str(self.relay.get("password") or ""))
+
+    @staticmethod
+    def _basic_ok(value, user, pwd):
+        """Проверка «Basic base64(login:password)» без утечки по времени."""
+        import base64
+        import hmac
+        try:
+            raw = base64.b64decode(value.strip()).decode("utf-8", "replace")
+        except Exception:
+            return False
+        got_user, _, got_pwd = raw.partition(":")
+        return (hmac.compare_digest(got_user, user)
+                and hmac.compare_digest(got_pwd, pwd))
+
     def _allowed(self):
         return _allowed_networks(self.relay.get("allowed_networks"))
 
@@ -609,9 +627,35 @@ class RelayServer:
             return
         try:
             ver, n = await asyncio.wait_for(reader.readexactly(2), 10)
-            await asyncio.wait_for(reader.readexactly(n), 10)
-            writer.write(b"\x05\x00")
-            await writer.drain()
+            methods = await asyncio.wait_for(reader.readexactly(n), 10)
+            user, pwd = self._auth()
+            if user:
+                if 0x02 not in methods:
+                    writer.write(b"\x05\xff")
+                    await writer.drain()
+                    writer.close()
+                    return
+                writer.write(b"\x05\x02")
+                await writer.drain()
+                _v, ulen = await asyncio.wait_for(reader.readexactly(2), 10)
+                got_user = (await asyncio.wait_for(reader.readexactly(ulen), 10)).decode(
+                    "utf-8", "replace")
+                plen = (await asyncio.wait_for(reader.readexactly(1), 10))[0]
+                got_pwd = (await asyncio.wait_for(reader.readexactly(plen), 10)).decode(
+                    "utf-8", "replace")
+                import hmac
+                if not (hmac.compare_digest(got_user, user)
+                        and hmac.compare_digest(got_pwd, pwd)):
+                    writer.write(b"\x01\x01")
+                    await writer.drain()
+                    writer.close()
+                    self.log("Relay SOCKS5: неверный логин/пароль с %s" % peer[0])
+                    return
+                writer.write(b"\x01\x00")
+                await writer.drain()
+            else:
+                writer.write(b"\x05\x00")
+                await writer.drain()
 
             head = await asyncio.wait_for(reader.readexactly(4), 10)
             cmd = head[1]
@@ -692,10 +736,13 @@ class RelayServer:
             return
         try:
             line = await asyncio.wait_for(reader.readline(), 15)
+            headers = {}
             while True:
                 ln = await asyncio.wait_for(reader.readline(), 15)
                 if ln in (b"\r\n", b"\n", b""):
                     break
+                key, _, val = ln.decode("latin-1").partition(":")
+                headers[key.strip().lower()] = val.strip()
             parts = line.decode("latin-1").strip().split()
             method = parts[0].upper()
             target = parts[1]
@@ -706,6 +753,19 @@ class RelayServer:
                 await writer.drain()
                 writer.close()
                 return
+            user, pwd = self._auth()
+            if user:
+                got = headers.get("proxy-authorization", "")
+                ok = (got.lower().startswith("basic ")
+                      and self._basic_ok(got[6:], user, pwd))
+                if not ok:
+                    writer.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                                 b"Proxy-Authenticate: Basic realm=\"HaswellProxy\"\r\n"
+                                 b"Content-Length: 0\r\n\r\n")
+                    await writer.drain()
+                    writer.close()
+                    self.log("Relay HTTP: неверный логин/пароль с %s" % peer[0])
+                    return
             if ":" in target:
                 h, _, p = target.rpartition(":")
                 host, port = h, int(p)

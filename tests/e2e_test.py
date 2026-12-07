@@ -811,6 +811,86 @@ async def main(total=0):
        % (srv_awg[0] if srv_awg else None, srv_wg[0] if srv_wg else None,
           v6, ping_ru, ping_en, ping_lt, ping_dead))
 
+    # ---- 28. общий прокси: логин/пароль (SOCKS5 и HTTP) ----
+    rel_spec = importlib.util.spec_from_file_location("haswell_relay_test",
+                                                      os.path.join(HERE, "relay_proxy.py"))
+    rel = importlib.util.module_from_spec(rel_spec)
+    rel_spec.loader.exec_module(rel)
+
+    relay_cfg = {"relay": {"username": "u1", "password": "p1",
+                           "socks_port": 0, "http_port": 0}}
+    relay_srv = rel.RelayServer(relay_cfg, lambda *a: None)
+
+    async def _socks_probe():
+        server = await asyncio.start_server(relay_srv.socks_client, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def attempt(methods, user=None, pwd=None):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(b"\x05" + bytes([len(methods)]) + bytes(methods))
+            await w.drain()
+            greet = await r.readexactly(2)
+            res = {"greet": greet, "auth": None}
+            if greet[1] == 0x02 and user is not None:
+                u, pw = user.encode(), pwd.encode()
+                w.write(b"\x01" + bytes([len(u)]) + u + bytes([len(pw)]) + pw)
+                await w.drain()
+                res["auth"] = await r.readexactly(2)
+            w.close()
+            return res
+
+        out = {"good": await attempt([0x00, 0x02], "u1", "p1"),
+               "bad": await attempt([0x00, 0x02], "u1", "wrong"),
+               "nomethod": await attempt([0x00])}
+        server.close()
+        await server.wait_closed()
+        return out
+
+    async def _http_probe():
+        server = await asyncio.start_server(relay_srv.http_client, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n")
+        await w.drain()
+        line = await r.readline()
+        w.close()
+        server.close()
+        await server.wait_closed()
+        return line
+
+    socks_res = await _socks_probe()
+    http_line = await _http_probe()
+    basic_ok = rel.RelayServer._basic_ok("dTE6cDE=", "u1", "p1")
+    basic_bad = rel.RelayServer._basic_ok("dTE6bm9wZQ==", "u1", "p1")
+    ok("28. общий прокси: SOCKS5 и HTTP требуют логин/пароль",
+       socks_res["good"]["greet"] == b"\x05\x02"
+       and socks_res["good"]["auth"] == b"\x01\x00"
+       and socks_res["bad"]["auth"] == b"\x01\x01"
+       and socks_res["nomethod"]["greet"] == b"\x05\xff"
+       and http_line.startswith(b"HTTP/1.1 407")
+       and basic_ok and not basic_bad,
+       "good=%s bad=%s nomethod=%s http=%s basic=%s/%s"
+       % (socks_res["good"], socks_res["bad"], socks_res["nomethod"],
+          http_line[:22], basic_ok, basic_bad))
+
+    # ---- 29. сводка AmneziaWG и геолокация по домену ----
+    awg_txt = ("[Interface]\nJc = 5\nJmin = 10\nJmax = 80\nS1 = 29\nS2 = 610\n"
+               "S3 = 713\nS4 = 12\nH1 = 1\nH2 = 2\nH3 = 3\nH4 = 4\n"
+               "I1 = <b 0x00>\nI2 = <b 0x01>\nI3 = <b 0x02>\nI4 = <b 0x03>\n"
+               "I5 = <b 0x04>\nHeaderProtectionKey = abc=\n"
+               "[Peer]\nEndpoint = 37.235.244.229:5375\n")
+    summary = af.awg_summary(awg_txt)
+    geo_spec = importlib.util.spec_from_file_location("haswell_geo_test",
+                                                      os.path.join(HERE, "geoip.py"))
+    geo = importlib.util.module_from_spec(geo_spec)
+    geo_spec.loader.exec_module(geo)
+    ok("29. AmneziaWG: сводка обфускации и резолв домена для геолокации",
+       "Jc=5" in summary and "S3=713" in summary and "I1–I5" in summary
+       and geo.resolve("37.235.244.229") == "37.235.244.229"
+       and geo.resolve("") == "" and geo.lookup("") == {},
+       "summary=%s resolve_ip=%s resolve_empty=%r"
+       % (summary, geo.resolve("37.235.244.229"), geo.resolve("")))
+
     passed = total - len(FAILED)
     print("=== ИТОГ: %d/%d ===" % (passed, total))
     if FAILED:

@@ -88,6 +88,40 @@ def split_endpoint(value):
     return value, None
 
 
+def awg_summary(text):
+    """
+    Человеческая сводка параметров AmneziaWG: «Jc=5, S1=29, S2=610, S3=713,
+    S4=12, H1–H4, I1–I5». Нужна, чтобы видеть: конфиг прочитан целиком,
+    включая поля новых версий (S3/S4, I1…I5, HeaderProtectionKey).
+    """
+    vals = {}
+    for raw in (text or "").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        if key.lower() in AWG_KEYS:
+            vals[key] = val.strip()
+    if not vals:
+        return ""
+    parts = []
+    for name in ("Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4"):
+        if name in vals:
+            parts.append("%s=%s" % (name, vals[name]))
+    hs = [n for n in ("H1", "H2", "H3", "H4") if n in vals]
+    if hs:
+        parts.append("H1–H4" if len(hs) == 4 else ",".join(hs))
+    ins = [n for n in ("I1", "I2", "I3", "I4", "I5") if n in vals]
+    if ins:
+        parts.append("I1–I5" if len(ins) == 5 else ",".join(ins))
+    if "HeaderProtectionKey" in vals:
+        parts.append("HeaderProtectionKey")
+    if "ContentPaddingAddition" in vals:
+        parts.append("ContentPadding")
+    return "AmneziaWG: " + ", ".join(parts)
+
+
 def parse_wg_conf(text):
     """
     Текст WireGuard/AmneziaWG .conf → {"servers": [...], "proto": ...} или None.
@@ -116,9 +150,10 @@ def parse_wg_conf(text):
     if not host:
         return None
     proto = "amneziawg" if awg else "wireguard"
+    extra = {"awg": awg_summary(text)} if awg else {}
     return {"servers": [{"host": host, "port": port or 51820, "proto": proto,
                          "label": "%s · %s" % (host, proto)}],
-            "proto": proto, "dns": dns, "endpoint": endpoint}
+            "proto": proto, "dns": dns, "endpoint": endpoint, **extra}
 
 
 def parse_amnezia_conf(path):
